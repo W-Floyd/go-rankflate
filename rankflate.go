@@ -161,7 +161,7 @@ func encode(p Params, pc *parsed, st *Stats, fitting bool) ([]byte, error) {
 
 // blockOf copies what the model needs of a parsed block.
 func blockOf(b *gzip.Block) blk {
-	nb := blk{final: b.Final, typ: b.Type, pad: b.Pad, padBits: b.PadBits, len: b.Len}
+	nb := blk{final: b.Final, typ: b.Type, pad: b.Pad, padBits: b.PadBits, len: b.Len, end: b.EndBit}
 	if b.Type == 2 {
 		nb.header, nb.headerBits = bytes.Clone(b.Header), b.HeaderBits
 	}

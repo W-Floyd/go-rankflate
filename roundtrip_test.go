@@ -542,3 +542,83 @@ func TestEstimate(t *testing.T) {
 		}
 	}
 }
+
+// splice joins raw deflate streams a and b into one: a's final block made
+// non-final, b's bits after a's. b must hold no stored blocks, whose
+// padding depends on the bit position.
+func splice(t *testing.T, a, b []byte) []byte {
+	sa, sb := blockStarts(t, a), blockStarts(t, b)
+	last, endA, endB := sa[len(sa)-2], sa[len(sa)-1], sb[len(sb)-1]
+	out := slices.Clone(a[:(endA+7)/8])
+	out[last>>3] &^= 1 << (last & 7) // BFINAL
+	if endA&7 != 0 {
+		out[len(out)-1] &= 1<<(endA&7) - 1
+	} else {
+		out = append(out, 0)
+	}
+	bit := endA
+	for i := int64(0); i < endB; i++ {
+		if b[i>>3]>>(i&7)&1 != 0 {
+			for int64(len(out)) <= bit>>3 {
+				out = append(out, 0)
+			}
+			out[bit>>3] |= 1 << (bit & 7)
+		}
+		bit++
+	}
+	return out[:(bit+7)/8]
+}
+
+// TestAdapt requires per-chunk parameters to round-trip, to keep the
+// output independent of Workers, and to pay where the encoder changes
+// along the stream.
+func TestAdapt(t *testing.T) {
+	if _, err := exec.LookPath("gzip"); err != nil {
+		t.Skip("no gzip")
+	}
+	text := testText(t, 1200<<10)
+	gz := func(level string, in []byte) []byte {
+		cmd := exec.Command("gzip", level, "-c")
+		cmd.Stdin = bytes.NewReader(in)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rawDeflate(t, ".gz", out)
+	}
+	comp := splice(t, gz("-1", text[:600<<10]), gz("-6", text[600<<10:]))
+	ctx := context.Background()
+	sizes := map[int]int64{}
+	var ref []byte
+	for _, adapt := range []int{-1, 0, 3} {
+		for _, workers := range []int{1, 5} {
+			var plain, side, out bytes.Buffer
+			o := &Options{Workers: workers, ChunkSize: 128 << 10, Adapt: adapt}
+			res, err := AnalyzeStream(ctx, bytes.NewReader(comp), int64(len(comp)), &plain, &side, o)
+			if err != nil {
+				t.Fatalf("adapt %d: %v", adapt, err)
+			}
+			if !bytes.Equal(plain.Bytes(), text) {
+				t.Fatalf("adapt %d: plain differs", adapt)
+			}
+			if err := RebuildStream(ctx, &res.Index, bytes.NewReader(plain.Bytes()), bytes.NewReader(side.Bytes()), &out, o); err != nil || !bytes.Equal(out.Bytes(), comp) {
+				t.Fatalf("adapt %d: rebuild: %v", adapt, err)
+			}
+			if workers == 1 {
+				ref = slices.Clone(side.Bytes())
+			} else if !bytes.Equal(ref, side.Bytes()) {
+				t.Fatalf("adapt %d: output depends on Workers", adapt)
+			}
+			if adapt >= 0 && res.Adapted == 0 {
+				t.Errorf("adapt %d: no chunk adapted", adapt)
+			}
+			sizes[adapt] = res.Index.Side
+			t.Logf("adapt %d workers %d: %d bytes of side information, %d chunks adapted of %d", adapt, workers, res.Index.Side, res.Adapted, len(res.Index.Chunks))
+		}
+	}
+	for _, a := range []int{0, 3} {
+		if sizes[a] > sizes[-1]/4 {
+			t.Errorf("adapt %d: %d bytes, not adapting %d", a, sizes[a], sizes[-1])
+		}
+	}
+}

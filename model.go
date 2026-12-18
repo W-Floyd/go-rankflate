@@ -71,6 +71,7 @@ type blk struct {
 	padBits    uint8 // known from the bit position, not coded
 	len        uint16
 	tokens     []gzip.Token // without end-of-block
+	end        int64        // the bit after the block, from the parse
 }
 
 const (

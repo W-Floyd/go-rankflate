@@ -39,6 +39,18 @@ type Options struct {
 	// Progress, if set, is called with the stream's bytes consumed, in
 	// order, at most once a second, and once at the end.
 	Progress func(consumed int64)
+	// Adapt chooses parameters chunk by chunk. By default (0) a chunk
+	// keeps the stream's unless they code it badly, at over 1% of its
+	// bytes and over 4× what Detect's sample cost: then it is fitted afresh
+	// on a sample of its own (ChunkSize/16, 16-64 KiB, of plain text in
+	// Huffman blocks) and keeps whichever of the two encodings is smaller.
+	// Chunks the stream's parameters suit cost nothing more. Adapt > 1
+	// also tries Detect's best Adapt for the stream on each chunk's sample,
+	// switching on a 10% gain, at about 10-25% more analysis. Adapt < 0
+	// keeps the stream's parameters everywhere. Choices depend only on the
+	// chunk, so the output does not depend on Workers. With Params, only
+	// the refit can change a chunk's.
+	Adapt int
 }
 
 // ErrTooCostly is AnalyzeStream giving up: the side information passed
@@ -71,9 +83,11 @@ func (o *Options) get() Options {
 // Result is what AnalyzeStream found.
 type Result struct {
 	Index  Index
-	Params Params
+	Params Params // the stream's, Detect's best or Options.Params
 	// Stored is the plain text in stored blocks.
 	Stored int64
+	// Adapted counts the chunks that chose other parameters than Params.
+	Adapted int
 }
 
 type anaJob struct {
@@ -82,6 +96,7 @@ type anaJob struct {
 	window     []byte
 	side       []byte
 	stored     int64
+	adapted    bool
 	ownedEnd   int64
 	err        error
 	done       chan struct{}
@@ -103,10 +118,11 @@ type anaJob struct {
 // makes its chunk as large; MaxChunk bounds that.
 func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side io.Writer, o *Options) (*Result, error) {
 	opt := o.get()
-	p, err := streamParams(r, size, &opt)
+	ps, base, err := streamParams(r, size, &opt)
 	if err != nil {
 		return nil, err
 	}
+	p := ps[0]
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
@@ -125,7 +141,7 @@ func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 		wg.Go(func() {
 			for j := range jobs {
 				if ctx.Err() == nil {
-					j.err = analyzeJob(p, r, size, j, opt.Verify)
+					j.err = analyzeJob(ps, base, r, size, j, &opt)
 				} else {
 					j.err = context.Cause(ctx)
 				}
@@ -157,6 +173,7 @@ func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 				x.Plain += j.plain
 				x.End = j.ownedEnd
 				res.Stored += j.stored
+				res.Adapted += b2i(j.adapted)
 			}
 			if err == nil && opt.MaxSide > 0 && x.End >= opt.MaxSideAfter && float64(x.Side) > opt.MaxSide*float64(x.End) {
 				err = fmt.Errorf("%w: %d bytes for the first %d of the stream", ErrTooCostly, x.Side, x.End)
@@ -205,18 +222,64 @@ func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 // them; each holds only its side information.
 const reorderChunks = 16
 
-func streamParams(r io.ReaderAt, size int64, o *Options) (Params, error) {
+// streamParams returns the stream's parameters, the best first (with
+// Adapt > 1, Detect's best Adapt), and the share of its sample's bytes the
+// best cost.
+func streamParams(r io.ReaderAt, size int64, o *Options) ([]Params, float64, error) {
+	pc, err := parseChunk(r, size, 0, -1, nil, detectSample)
+	if err != nil {
+		return nil, 0, err
+	}
+	var ps []Params
 	if o.Params != nil {
 		if !o.Params.valid() {
-			return Params{}, fmt.Errorf("rankflate: invalid params %v", *o.Params)
+			return nil, 0, fmt.Errorf("rankflate: invalid params %v", *o.Params)
 		}
-		return *o.Params, nil
+		ps = []Params{*o.Params}
+	} else if ps, err = fitRanked(pc, o.MaxK, max(1, o.Adapt)); err != nil {
+		return nil, 0, err
 	}
-	return Detect(r, size, 0, -1, nil, o.MaxK)
+	// The baseline is the start's: a sample spanning a change of encoder
+	// would raise it past the chunks the change made costly.
+	head := pc.prefix(adaptBase)
+	side, err := encode(ps[0], head, nil, true)
+	if err != nil {
+		return nil, 0, err
+	}
+	return ps, float64(len(side)) / float64(max(1, compressedBytes(head))), nil
 }
 
-// analyzeJob parses and encodes one chunk, and verifies it if asked.
-func analyzeJob(p Params, r io.ReaderAt, size int64, j *anaJob, verify bool) error {
+// adaptBase is the plain text in Huffman blocks Adapt's baseline is coded
+// on.
+const adaptBase = 64 << 10
+
+// compressedBytes approximates the stream bytes behind a parsed sample,
+// which may end inside a block: the bits its tokens take at 8 per literal
+// and 24 per match are a fair proxy where the true end is unknown.
+func compressedBytes(pc *parsed) int64 {
+	if pc.endBit > 0 {
+		return pc.ownedEnd()
+	}
+	var bits int64
+	for _, b := range pc.blocks {
+		if b.typ == 0 {
+			bits += 8 * int64(b.len)
+			continue
+		}
+		for _, t := range b.tokens {
+			if t.IsMatch() {
+				bits += 24
+			} else {
+				bits += 8
+			}
+		}
+	}
+	return bits / 8
+}
+
+// analyzeJob parses and encodes one chunk, choosing its parameters as
+// Options.Adapt says, and verifies it if asked.
+func analyzeJob(ps []Params, base float64, r io.ReaderAt, size int64, j *anaJob, o *Options) error {
 	pc, err := parseChunk(r, size, j.start, j.end, j.window, -1)
 	if err != nil {
 		return err
@@ -230,10 +293,10 @@ func analyzeJob(p Params, r io.ReaderAt, size int64, j *anaJob, verify bool) err
 		}
 	}
 	j.ownedEnd = pc.ownedEnd()
-	if j.side, err = encodeChunk(p, r, pc, j.start, nil); err != nil {
+	if j.side, j.adapted, err = encodeAdapted(ps, base, r, pc, j.start, o); err != nil {
 		return err
 	}
-	if !verify {
+	if !o.Verify {
 		return nil
 	}
 	var got bytes.Buffer
@@ -250,6 +313,56 @@ func analyzeJob(p Params, r io.ReaderAt, size int64, j *anaJob, verify bool) err
 		return fmt.Errorf("rankflate: the chunk at bit %d rebuilds different bytes", j.start)
 	}
 	return nil
+}
+
+// adaptRefit: a chunk whose side information passes this share of its
+// bytes, and adaptOver times the stream sample's share, is fitted afresh.
+const (
+	adaptRefit = 0.01
+	adaptOver  = 4
+)
+
+// encodeAdapted encodes a chunk as Options.Adapt says: see there. base is
+// the side information's share Detect's sample cost.
+func encodeAdapted(ps []Params, base float64, r io.ReaderAt, pc *parsed, start int64, o *Options) (side []byte, adapted bool, err error) {
+	sample := min(max(o.ChunkSize/16, 16<<10), 64<<10)
+	p := ps[0]
+	if o.Adapt > 1 && len(ps) > 1 {
+		view := pc.prefix(sample)
+		scores := make([]int, len(ps))
+		for i, q := range ps {
+			b, err := encode(q, view, nil, true)
+			if err != nil {
+				return nil, false, err
+			}
+			scores[i] = len(b)
+		}
+		best := 0
+		for i := range ps {
+			if scores[i] < scores[best] {
+				best = i
+			}
+		}
+		if float64(scores[best]) < 0.9*float64(scores[0]) {
+			p = ps[best]
+		}
+	}
+	if side, err = encodeChunk(p, r, pc, start, nil); err != nil {
+		return nil, false, err
+	}
+	owned := float64(max(1, pc.ownedEnd()-start>>3))
+	if o.Adapt < 0 || float64(len(side)) <= max(adaptRefit, adaptOver*base)*owned {
+		return side, p != ps[0], nil
+	}
+	fresh, err := halve(pc.prefix(sample), o.MaxK, 1, sample)
+	if err != nil || fresh[0] == p {
+		return side, p != ps[0], err
+	}
+	alt, err := encodeChunk(fresh[0], r, pc, start, nil)
+	if err != nil || len(alt) >= len(side) {
+		return side, p != ps[0], err
+	}
+	return alt, true, nil
 }
 
 // splitStream decodes the stream with rapidgzip, writing its plain text to

@@ -24,7 +24,8 @@ var goldenNames = []string{
 const goldenChunk = 4 << 10
 
 // TestGolden holds the format to Version: side information and indexes
-// written by earlier releases must rebuild their streams exactly. It also
+// written by earlier releases (NAME@COMMIT files, kept when the analysis
+// changed) must rebuild their streams exactly. It also
 // requires analysis to give the same bytes again, which content-addressed
 // stores rely on; if a change to the analysis is intended (its output still
 // rebuilds), rewrite the vectors with -golden.update.
@@ -60,6 +61,9 @@ func TestGolden(t *testing.T) {
 		}
 		if !bytes.Equal(out.Bytes(), comp) {
 			t.Fatalf("%s: rebuilt bytes differ at %d", base, firstDiff(out.Bytes(), comp))
+		}
+		if strings.Contains(base, "@") {
+			continue // an earlier release's output: it must rebuild, not recur
 		}
 		var s2 bytes.Buffer
 		res, err := AnalyzeStream(ctx, bytes.NewReader(comp), int64(len(comp)), &bytes.Buffer{}, &s2, &Options{ChunkSize: goldenChunk})

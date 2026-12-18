@@ -2,6 +2,7 @@ package rankflate
 
 import (
 	"io"
+	"slices"
 	"sort"
 )
 
@@ -75,51 +76,87 @@ func candidates(maxK int) []Params {
 // fit picks among the candidates by successive halving: all on the start
 // of the sample, the best few on more, the best two on all of it.
 func fit(pc *parsed, maxK int) (Params, error) {
-	ps := candidates(maxK)
-	for _, round := range []struct{ plain, keep int }{{64 << 10, 8}, {256 << 10, 2}, {detectSample, 1}} {
-		view := pc.prefix(round.plain)
-		type scored struct {
-			p Params
-			n int
-		}
-		var ss []scored
-		for _, p := range ps {
-			side, err := encode(p, view, nil, true)
-			if err != nil {
-				return Params{}, err
-			}
-			ss = append(ss, scored{p, len(side)})
-		}
-		sort.SliceStable(ss, func(a, b int) bool { return ss[a].n < ss[b].n })
-		ps = ps[:0]
-		for _, s := range ss[:min(round.keep, len(ss))] {
-			ps = append(ps, s.p)
-		}
+	ps, err := fitRanked(pc, maxK, 1)
+	if err != nil {
+		return Params{}, err
 	}
 	return ps[0], nil
 }
 
-// prefix returns the chunk's first blocks holding at least n bytes of plain
-// text in Huffman blocks, or all of it.
+// fitRanked is fit keeping the best n, best first.
+func fitRanked(pc *parsed, maxK, n int) ([]Params, error) {
+	return halve(pc, maxK, n, detectSample)
+}
+
+// halve ranks the candidates on pc by successive halving: all on a
+// sixteenth of sample bytes of plain text in Huffman blocks, the best 8 on
+// a quarter, the best n (2 at least) on all of it.
+func halve(pc *parsed, maxK, n, sample int) ([]Params, error) {
+	ps := candidates(maxK)
+	for _, round := range []struct{ plain, keep int }{{sample / 16, max(8, n)}, {sample / 4, max(2, n)}, {sample, n}} {
+		view := pc.prefix(round.plain)
+		var err error
+		if ps, err = rank(ps, view, round.keep); err != nil {
+			return nil, err
+		}
+	}
+	return ps, nil
+}
+
+// rank returns the keep of ps coding pc in the least side information,
+// best first, ties in ps's order.
+func rank(ps []Params, pc *parsed, keep int) ([]Params, error) {
+	out, _, err := rankSized(ps, pc, keep)
+	return out, err
+}
+
+// rankSized is rank also returning the best's side information size.
+func rankSized(ps []Params, pc *parsed, keep int) ([]Params, int, error) {
+	type scored struct {
+		p Params
+		n int
+	}
+	ss := make([]scored, 0, len(ps))
+	for _, p := range ps {
+		side, err := encode(p, pc, nil, true)
+		if err != nil {
+			return nil, 0, err
+		}
+		ss = append(ss, scored{p, len(side)})
+	}
+	sort.SliceStable(ss, func(a, b int) bool { return ss[a].n < ss[b].n })
+	out := make([]Params, 0, keep)
+	for _, s := range ss[:min(keep, len(ss))] {
+		out = append(out, s.p)
+	}
+	return out, ss[0].n, nil
+}
+
+// prefix returns the start of the chunk holding at least n bytes of plain
+// text in Huffman blocks, or all of it. It may end inside a block, whose
+// tokens it truncates: for fitting only, which skips headers.
 func (pc *parsed) prefix(n int) *parsed {
 	pos, huff := pc.window, 0
 	for k, b := range pc.blocks {
 		if b.typ == 0 {
 			pos += int(b.len)
-		} else {
-			for _, t := range b.tokens {
-				l := 1
-				if t.IsMatch() {
-					l, _ = t.Match()
-				}
-				pos += l
-				huff += l
-			}
+			continue
 		}
-		if huff >= n && k+1 < len(pc.blocks) {
-			v := *pc
-			v.blocks, v.buf, v.tbits = pc.blocks[:k+1], pc.buf[:pos], 0
-			return &v
+		for i, t := range b.tokens {
+			l := 1
+			if t.IsMatch() {
+				l, _ = t.Match()
+			}
+			pos += l
+			huff += l
+			if huff >= n && (k+1 < len(pc.blocks) || i+1 < len(b.tokens)) {
+				v := *pc
+				cut := b
+				cut.tokens, cut.final, cut.end = b.tokens[:i+1], false, -1
+				v.blocks = append(slices.Clone(pc.blocks[:k]), cut)
+				v.buf, v.tbits, v.endBit = pc.buf[:pos], 0, -1
+				return &v
+			}
 		}
 	}
 	return pc
