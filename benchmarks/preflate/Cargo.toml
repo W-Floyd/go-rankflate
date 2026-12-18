@@ -1,0 +1,8 @@
+[package]
+name = "pfbench"
+version = "0.1.0"
+edition = "2021"
+
+# preflate-rs, checked out beside this repository.
+[dependencies]
+preflate-rs = { path = "../../../preflate-rs/preflate" }

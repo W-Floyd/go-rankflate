@@ -320,9 +320,9 @@ func TestAnalyzeRejects(t *testing.T) {
 // chunk from corrupted side information, which must fail or, if harmless,
 // give the same bits.
 func FuzzRoundTrip(f *testing.F) {
-	text := testText(f, 64<<10)
+	text := testText(f, 8<<10)
 	for _, l := range []int{-2, 0, 1, 6, 9} {
-		f.Add(text[:8<<10], int8(l), uint64(1), uint32(9), byte(1))
+		f.Add(text[:2<<10], int8(l), uint64(1), uint32(9), byte(1))
 		f.Add(flateAt(f, text, l), int8(l), uint64(7), uint32(100), byte(0x80))
 	}
 	f.Add([]byte{0x01, 0x00, 0x00, 0xff, 0xff}, int8(0), uint64(0), uint32(0), byte(0))

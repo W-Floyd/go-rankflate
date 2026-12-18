@@ -46,6 +46,9 @@ window, gives an error and never wrong bits.
 
 ## Measurements
 
-`scripts/corpus.sh DIR` builds the corpus; `go test -run Spike -spike
-DIR/comp -v` prints the table. Benchmarks: `RANKFLATE_BENCH=file.gz go test
--bench .`.
+[BENCHMARKS.md](BENCHMARKS.md) is generated: `cd benchmarks && go run . all`
+(`-toolchain 1.100.0` if the default rustc is too old for preflate-rs). Its
+`corpus` section builds the corpus with `scripts/corpus.sh` and compares each
+stream with the preflate-rs checkout beside this repository, recording which
+commit that was. Its `go` section is this package's benchmarks; run them
+alone with `RANKFLATE_CORPUS=DIR/comp go test -bench .`.
