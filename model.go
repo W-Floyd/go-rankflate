@@ -225,9 +225,7 @@ func (m *model) predict(i int) (length, dist, kind int, exhausted bool) {
 
 // catchUp inserts the positions a stored run skipped, those still in reach.
 func (m *model) catchUp() {
-	for j := max(m.hashed, m.pos-windowSize); j < m.pos; j++ {
-		m.f.insert(j)
-	}
+	m.f.insertRun(max(m.hashed, m.pos-windowSize), m.pos)
 	m.hashed = m.pos
 }
 
@@ -449,9 +447,7 @@ func (m *model) token(act gzip.Token) (gzip.Token, error) {
 		}
 	}
 	if m.p.MaxInsert == 0 || l <= m.p.MaxInsert {
-		for j := i + 1; j < i+l; j++ {
-			f.insert(j)
-		}
+		f.insertRun(i+1, i+l)
 	} else if f.ng {
 		f.insert(i + l - 1)
 	}

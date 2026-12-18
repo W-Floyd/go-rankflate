@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
+	"time"
 
 	rankflate "github.com/W-Floyd/go-rankflate"
 )
@@ -46,7 +48,10 @@ func runChunkSize(root string, args []string) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "- Go: `%s`\n- Platform: `%s/%s`\n- CPU: %s\n\n", runtime.Version(), runtime.GOOS, runtime.GOARCH, cpuName())
 	b.WriteString("Side information as % of the stream's bytes by `ChunkSize`; in brackets, its growth over the 16 MiB size's. " +
-		"Corpus streams hold 8 MiB of plain text, so their chunk count halves at each size up to 8 MiB.\n\n")
+		"Corpus streams hold 8 MiB of plain text, so their chunk count halves at each size up to 8 MiB. " +
+		"The second table is analysis's CPU-s per GB of plain text (user and system, all cores), Detect aside: each chunk " +
+		"hashes the 32 KiB window before it again.\n\n")
+	var cpuRows strings.Builder
 	b.WriteString("| stream |")
 	for _, cs := range chunkSizes {
 		fmt.Fprintf(&b, " %s |", sizeName(cs))
@@ -62,15 +67,19 @@ func runChunkSize(root string, args []string) error {
 			return err
 		}
 		pct := make([]float64, len(chunkSizes))
+		fmt.Fprintf(&cpuRows, "| %s |", n)
 		for i, cs := range chunkSizes {
 			log.Printf("%s at %s", n, sizeName(cs))
+			cpu0 := cpuTime()
 			res, err := rankflate.AnalyzeStream(context.Background(), bytes.NewReader(raw), int64(len(raw)), io.Discard, io.Discard,
 				&rankflate.Options{ChunkSize: cs, Params: &p})
 			if err != nil {
 				return fmt.Errorf("%s: %w", n, err)
 			}
 			pct[i] = 100 * float64(res.Index.Side) / float64(res.Index.End)
+			fmt.Fprintf(&cpuRows, " %.2f |", (cpuTime()-cpu0).Seconds()/(float64(res.Index.Plain)/1e9))
 		}
+		cpuRows.WriteString("\n")
 		fmt.Fprintf(&b, "| %s |", n)
 		last := pct[len(pct)-1]
 		for _, v := range pct {
@@ -78,7 +87,19 @@ func runChunkSize(root string, args []string) error {
 		}
 		b.WriteString("\n")
 	}
+	b.WriteString("\n| stream, CPU-s/GB |")
+	for _, cs := range chunkSizes {
+		fmt.Fprintf(&b, " %s |", sizeName(cs))
+	}
+	b.WriteString("\n| --- |" + strings.Repeat(" ---: |", len(chunkSizes)) + "\n" + cpuRows.String())
 	return writeSection(*fl.out, "CHUNKSIZE", "chunksize", b.String())
+}
+
+// cpuTime is the process's user and system time so far.
+func cpuTime() time.Duration {
+	var ru syscall.Rusage
+	syscall.Getrusage(syscall.RUSAGE_SELF, &ru)
+	return time.Duration(ru.Utime.Nano() + ru.Stime.Nano())
 }
 
 func sizeName(n int) string {

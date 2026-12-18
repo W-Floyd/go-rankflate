@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"sync"
 
 	gzip "github.com/W-Floyd/go-rapidgzip"
 )
@@ -95,7 +96,8 @@ const maxScan = 64 << 20
 // parsed is a chunk's blocks and plain text, with the window before it.
 type parsed struct {
 	blocks   []blk
-	buf      []byte // window, then plain text
+	toks     []gzip.Token // the blocks' tokens, end-of-blocks included
+	buf      []byte       // window, then plain text
 	window   int
 	trailing uint8 // bits after the final block, if the chunk ends with it
 	tbits    uint8
@@ -109,16 +111,13 @@ type parsed struct {
 // blocks, which say nothing of the encoder.
 func parseChunk(r io.ReaderAt, size, startBit, endBit int64, window []byte, limit int) (*parsed, error) {
 	window = window[len(window)-min(len(window), windowSize):]
-	pc := &parsed{window: len(window)}
-	pc.buf = append(pc.buf, window...)
+	pc := newParsed(window, 0)
 	huff := 0
 	end, tr, tbits, err := gzip.ParseBlocks(r, size, startBit, window, func(b *gzip.Block, plain []byte) error {
 		if endBit >= 0 && b.EndBit > endBit {
 			return fmt.Errorf("rankflate: block %d-%d crosses end bit %d", b.StartBit, b.EndBit, endBit)
 		}
-		nb := blockOf(b)
-		pc.blocks = append(pc.blocks, nb)
-		pc.buf = append(pc.buf, plain...)
+		pc.add(b, plain)
 		if b.Type != 0 {
 			huff += len(plain)
 		}
@@ -147,6 +146,7 @@ func parseChunk(r io.ReaderAt, size, startBit, endBit int64, window []byte, limi
 func encode(p Params, pc *parsed, st *Stats, fitting, check bool) ([]byte, error) {
 	c := newEncoder(nil, st)
 	m := newModel(p, c, pc.buf, pc.window)
+	defer m.f.release()
 	m.fitting, m.check = fitting, check
 	c.cat = catBlock
 	c.gamma(m.gCount, uint32(len(pc.blocks)))
@@ -178,16 +178,42 @@ func (b *blk) plainLen() int {
 	return n
 }
 
-// blockOf copies what the model needs of a parsed block.
-func blockOf(b *gzip.Block) blk {
+// Chunks' plain text and token buffers, reused.
+var parsedBufs, parsedToks sync.Pool
+
+// newParsed returns an empty chunk after window (its last 32 KiB), with
+// room for about size bytes of plain text.
+func newParsed(window []byte, size int) *parsed {
+	window = window[len(window)-min(len(window), windowSize):]
+	buf, _ := parsedBufs.Get().([]byte)
+	if cap(buf) < len(window)+size {
+		buf = make([]byte, 0, len(window)+size+size/4)
+	}
+	toks, _ := parsedToks.Get().([]gzip.Token)
+	return &parsed{buf: append(buf[:0], window...), window: len(window), toks: toks[:0]}
+}
+
+// release returns the chunk's buffers for reuse; it must not be used after.
+func (pc *parsed) release() {
+	parsedBufs.Put(pc.buf[:0])
+	if cap(pc.toks) > 0 {
+		parsedToks.Put(pc.toks[:0])
+	}
+	pc.buf, pc.toks, pc.blocks = nil, nil, nil
+}
+
+// add copies what the model needs of a parsed block, and its plain text.
+func (pc *parsed) add(b *gzip.Block, plain []byte) {
 	nb := blk{final: b.Final, typ: b.Type, pad: b.Pad, padBits: b.PadBits, len: b.Len, end: b.EndBit}
 	if b.Type == 2 {
 		nb.header, nb.headerBits = bytes.Clone(b.Header), b.HeaderBits
 	}
 	if b.Type != 0 {
 		// Capacity for end-of-block, which emitting appends.
-		t := append([]gzip.Token(nil), b.Tokens...)
-		nb.tokens = t[:len(t)-1]
+		s := len(pc.toks)
+		pc.toks = append(pc.toks, b.Tokens...)
+		nb.tokens = pc.toks[s : len(pc.toks)-1 : len(pc.toks)]
 	}
-	return nb
+	pc.blocks = append(pc.blocks, nb)
+	pc.buf = append(pc.buf, plain...)
 }

@@ -181,6 +181,7 @@ func analyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 				} else {
 					j.err = context.Cause(ctx)
 				}
+				j.pc.release()
 				j.pc = nil
 				<-work
 				pr.inFlight.Add(-1)
@@ -482,13 +483,12 @@ func splitStream(ctx context.Context, r io.ReaderAt, size int64, o *Options, pla
 		pr.decodedPlain.Store(read)
 		pr.raise(&pr.decodedCompressed, b.EndBit>>3)
 		if j == nil {
-			j = &anaJob{start: b.StartBit, pc: &parsed{}, done: make(chan struct{})}
+			j = &anaJob{start: b.StartBit, pc: newParsed(nil, o.ChunkSize), done: make(chan struct{})}
 		} else if b.StartBit != j.end {
 			return fmt.Errorf("rankflate: block at bit %d after one ending at %d", b.StartBit, j.end)
 		}
 		pc := j.pc
-		pc.blocks = append(pc.blocks, blockOf(b))
-		pc.buf = append(pc.buf, pl...)
+		pc.add(b, pl)
 		j.end, pc.endBit = b.EndBit, b.EndBit
 		n := len(pc.buf) - pc.window
 		if o.MaxChunk > 0 && n > o.MaxChunk {
@@ -501,7 +501,7 @@ func splitStream(ctx context.Context, r io.ReaderAt, size int64, o *Options, pla
 		if !b.Final {
 			w := pc.buf[len(pc.buf)-min(len(pc.buf), windowSize):]
 			next = &anaJob{start: b.EndBit, end: b.EndBit, done: make(chan struct{}),
-				pc: &parsed{buf: append(make([]byte, 0, len(w)+o.ChunkSize+o.ChunkSize/4), w...), window: len(w)}}
+				pc: newParsed(w, o.ChunkSize)}
 		}
 		if !emit(j) {
 			return stopped

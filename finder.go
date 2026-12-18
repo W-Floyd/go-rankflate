@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math/bits"
+	"sync"
 )
 
 const (
@@ -21,25 +22,48 @@ const (
 // over 4 bytes), so a chain holds the same positions, collisions included,
 // as theirs.
 type finder struct {
-	buf     []byte
-	head    []int32
-	prev    []int32
+	buf  []byte
+	head []int32
+	// prev holds, as zlib's does, each position's link in a ring of the
+	// window: here as the distance back, 0 for none or past the window,
+	// which halves its cache footprint.
+	prev    []uint16
 	maxDist int
 	ng      bool // zlib-ng's hash
 	hashLen int  // bytes hashed
 	early   bool // zlib-ng's early exit
 }
 
+// finderPools reuse the tables, one pool per hash; prev needs no clearing,
+// since only inserted positions' links are read.
+var finderPools [2]sync.Pool
+
 func newFinder(buf []byte, maxDist int, ng bool) *finder {
-	bits, n := hashBits, 3
-	if ng {
-		bits, n = 16, 4
+	f, _ := finderPools[b2i(ng)].Get().(*finder)
+	if f == nil {
+		bits := hashBits
+		if ng {
+			bits = 16
+		}
+		f = &finder{head: make([]int32, 1<<bits), prev: make([]uint16, windowSize)}
 	}
-	f := &finder{buf: buf, head: make([]int32, 1<<bits), prev: make([]int32, windowSize), maxDist: maxDist, ng: ng, hashLen: n}
+	f.buf, f.maxDist, f.ng, f.hashLen, f.early = buf, maxDist, ng, 3, false
+	if ng {
+		f.hashLen = 4
+	}
 	for i := range f.head {
-		f.head[i] = -1
+		f.head[i] = noPos
 	}
 	return f
+}
+
+// noPos marks an empty chain: negative, and farther back than any window.
+const noPos = -1 << 30
+
+// release returns the finder's tables for reuse.
+func (f *finder) release() {
+	f.buf = nil
+	finderPools[b2i(f.ng)].Put(f)
 }
 
 func (f *finder) hash(i int) uint32 {
@@ -55,9 +79,48 @@ func (f *finder) insert(i int) {
 	if i+f.hashLen > len(f.buf) {
 		return
 	}
-	h := f.hash(i)
-	f.prev[i&wmask] = f.head[h]
+	f.link(i, f.hash(i))
+}
+
+func (f *finder) link(i int, h uint32) {
+	d := i - int(f.head[h])
+	if d > windowSize {
+		d = 0
+	}
+	f.prev[i&wmask] = uint16(d)
 	f.head[h] = int32(i)
+}
+
+// insertRun inserts positions a to b-1, rolling zlib's hash along.
+func (f *finder) insertRun(a, b int) {
+	b = min(b, len(f.buf)-f.hashLen+1)
+	if a >= b {
+		return
+	}
+	if f.ng {
+		for j := a; j < b; j++ {
+			f.link(j, f.hash(j))
+		}
+		return
+	}
+	h := f.hash(a)
+	buf := f.buf
+	for j := a; ; {
+		f.link(j, h)
+		if j++; j >= b {
+			return
+		}
+		h = (h<<5 ^ uint32(buf[j+2])) & (1<<hashBits - 1)
+	}
+}
+
+// next is the entry after c on its chain, or -1.
+func (f *finder) next(c int) int {
+	d := int(f.prev[c&wmask])
+	if d == 0 {
+		return -1
+	}
+	return c - d
 }
 
 // matchLen returns how many bytes, up to max, buf[a:] and buf[b:] share.
@@ -124,8 +187,9 @@ const (
 
 // walkBest is zlib's longest_match loop from chain entry c: the longest
 // match at i longer than bestLen, up to max bytes. Every position it reads
-// is below i+max; bestLen < max <= len(buf)-i.
-func walkBest(buf []byte, prev []int32, i, c, lo, k, bestLen, max, nice int) (int, int, int, int) {
+// is below i+max; bestLen < max <= len(buf)-i. Its entries are newer than
+// i-windowSize, so no link it reads was overwritten by i's.
+func walkBest(buf []byte, prev []uint16, i, c, lo, k, bestLen, max, nice int) (int, int, int, int) {
 	dist := 0
 	for {
 		if buf[c+bestLen] == buf[i+bestLen] && buf[c+bestLen-1] == buf[i+bestLen-1] &&
@@ -137,8 +201,11 @@ func walkBest(buf []byte, prev []int32, i, c, lo, k, bestLen, max, nice int) (in
 				}
 			}
 		}
-		c = int(prev[c&wmask])
-		if c <= lo || c < 0 {
+		d := int(prev[c&wmask])
+		if d == 0 {
+			return bestLen, dist, -1, walkEnd
+		}
+		if c -= d; c <= lo {
 			return bestLen, dist, c, walkEnd
 		}
 		k--
@@ -174,8 +241,7 @@ func (f *finder) bestEarly(i, k, nice, bestLen, c int) (int, int, bool) {
 				return bestLen, dist, false
 			}
 		}
-		c = int(f.prev[c&wmask])
-		if c <= lo || c < 0 {
+		if c = f.next(c); c <= lo || c < 0 {
 			break
 		}
 		k--
@@ -220,7 +286,13 @@ func (f *finder) walk(i, length, skip int, fn func(h, dist int) bool) {
 				return
 			}
 		}
-		c = int(f.prev[c&wmask])
+		if c+windowSize == i && i+f.hashLen <= len(buf) {
+			// i, inserted before the walk, took c's slot in the ring: as
+			// zlib's prev would, the walk follows i's link.
+			c = f.next(i)
+		} else {
+			c = f.next(c)
+		}
 	}
 }
 
