@@ -3,6 +3,7 @@
 //	go run . go      # the root package's Go benchmarks on the corpus
 //	go run . corpus  # side information and speed per corpus stream, with preflate
 //	go run . scaling   # throughput of chunks analyzed and rebuilt by 1-16 workers
+//	go run . maxk      # side information and CPU against Detect's K cap
 //	go run . chunksize # side information against chunk size
 //	go run . large     # a GiB-scale stored-heavy gzip: time and peak RSS by workers
 //	go run . all
@@ -34,6 +35,7 @@ var sections = []struct {
 	{"go", runGoBench},
 	{"corpus", runCorpus},
 	{"scaling", runScaling},
+	{"maxk", runMaxK},
 	{"chunksize", runChunkSize},
 	{"large", runLarge},
 }

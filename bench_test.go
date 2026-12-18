@@ -2,6 +2,8 @@ package rankflate
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -46,14 +48,16 @@ func forStreams(b *testing.B, fn func(b *testing.B, comp []byte, end int64, p Pa
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		comp := ss[n]
-		end := streamEnd(b, comp)
-		comp = comp[:(end+7)/8]
-		p, err := Detect(bytes.NewReader(comp), int64(len(comp)), 0, -1, nil, 4096)
-		if err != nil {
-			b.Fatal(err)
-		}
-		b.Run(n, func(b *testing.B) { fn(b, comp, end, p) })
+		b.Run(n, func(b *testing.B) {
+			comp := ss[n]
+			end := streamEnd(b, comp)
+			comp = comp[:(end+7)/8]
+			p, err := Detect(bytes.NewReader(comp), int64(len(comp)), 0, -1, nil, 4096)
+			if err != nil {
+				b.Fatal(err)
+			}
+			fn(b, comp, end, p)
+		})
 	}
 }
 
@@ -93,6 +97,48 @@ func BenchmarkRebuild(b *testing.B) {
 		for b.Loop() {
 			if err := Rebuild(p, side, plain.Bytes(), nil, io.Discard); err != nil {
 				b.Fatal(err)
+			}
+		}
+	})
+}
+
+// BenchmarkMaxK runs AnalyzeStream (Detect included) and RebuildStream on
+// each stream with Detect's K capped at MaxK, on 1 and 16 workers, 1 MiB
+// chunks: replaying a shorter search than the encoder's trades side
+// information for speed. It reports side information as % of the stream's
+// bytes and CPU-s per GB of plain text.
+func BenchmarkMaxK(b *testing.B) {
+	forStreams(b, func(b *testing.B, comp []byte, end int64, p Params) {
+		for _, k := range []int{4096, 64, 32, 16} {
+			o := &Options{MaxK: k}
+			var plain, side bytes.Buffer
+			res, err := AnalyzeStream(context.Background(), bytes.NewReader(comp), int64(len(comp)), &plain, &side, o)
+			if err != nil {
+				b.Fatal(err)
+			}
+			pct := 100 * float64(side.Len()) / float64(len(comp))
+			for _, op := range []string{"analyze", "rebuild"} {
+				for _, n := range []int{1, 16} {
+					b.Run(fmt.Sprintf("maxk=%d/%s/workers=%d", k, op, n), func(b *testing.B) {
+						o := *o
+						o.Workers = n
+						b.SetBytes(int64(plain.Len()))
+						cpu0 := cpuTime()
+						for b.Loop() {
+							var err error
+							if op == "analyze" {
+								_, err = AnalyzeStream(context.Background(), bytes.NewReader(comp), int64(len(comp)), io.Discard, io.Discard, &o)
+							} else {
+								err = RebuildStream(context.Background(), &res.Index, bytes.NewReader(plain.Bytes()), bytes.NewReader(side.Bytes()), io.Discard, &o)
+							}
+							if err != nil {
+								b.Fatal(err)
+							}
+						}
+						b.ReportMetric((cpuTime()-cpu0).Seconds()/(float64(b.N)*float64(plain.Len())/1e9), "cpu-s/GB")
+						b.ReportMetric(pct, "side%")
+					})
+				}
 			}
 		}
 	})
