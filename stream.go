@@ -98,7 +98,7 @@ type Result struct {
 }
 
 type anaJob struct {
-	start, end int64 // bits; end < 0: up to the final block
+	start, end int64  // bits; end < 0: up to the final block
 	plain      int64  // the plain text rapidgzip gave the chunk
 	plainCRC   uint32 // its CRC-32C
 	window     []byte
