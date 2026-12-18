@@ -123,3 +123,23 @@ func (pc *parsed) prefix(n int) *parsed {
 	}
 	return pc
 }
+
+// Estimate is Detect with a forecast: the side information the fitted
+// parameters cost on the start of the stream, as a fraction of the bytes it
+// came from. It reads about a MiB of plain text, so it judges a stream
+// before AnalyzeStream (and its MaxSide) commit to all of it.
+func Estimate(r io.ReaderAt, size int64, maxK int) (Params, float64, error) {
+	pc, err := parseChunk(r, size, 0, -1, nil, detectSample)
+	if err != nil {
+		return Params{}, 0, err
+	}
+	p, err := fit(pc, maxK)
+	if err != nil {
+		return Params{}, 0, err
+	}
+	side, err := encode(p, pc, nil, false)
+	if err != nil {
+		return Params{}, 0, err
+	}
+	return p, float64(len(side)) / float64(max(1, pc.ownedEnd())), nil
+}

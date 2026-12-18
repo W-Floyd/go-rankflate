@@ -19,7 +19,11 @@ import (
 	gzip "github.com/W-Floyd/go-rapidgzip"
 )
 
-// Version is the side information's format, its first byte.
+// Version is the format of the side information and the index, the first
+// byte of each chunk's side information and of an encoded Index. It is
+// frozen: side information and indexes written at Version V rebuild with
+// every later release that still claims V (testdata/golden holds vectors
+// TestGolden checks). A release that cannot keep that promise bumps it.
 const Version = 1
 
 var castagnoli = crc32.MakeTable(crc32.Castagnoli)

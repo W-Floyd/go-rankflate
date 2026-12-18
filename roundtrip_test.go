@@ -58,6 +58,8 @@ func testPayloads(t testing.TB) map[string][]byte {
 		"rand":  random,
 		"mixed": mixed,
 		"zeros": make([]byte, 300<<10),
+		// Golden vectors': small, with stored and Huffman blocks.
+		"vec": slices.Concat(text[:20<<10], random[:6<<10], text[20<<10:30<<10]),
 		"short": []byte("hello, hello, hello world"),
 		"empty": nil,
 	}
@@ -513,4 +515,30 @@ func leadAt(t *testing.T, side []byte) int {
 		t.Fatal(err)
 	}
 	return len(side) - len(rest) - 6
+}
+
+// TestEstimate requires Estimate's forecast to be near what a whole-stream
+// analysis costs on streams it predicts well and on ones it does not.
+func TestEstimate(t *testing.T) {
+	text := testText(t, 600<<10)
+	for _, s := range toolStreams(t) {
+		if !bytes.Equal(s.want, text) {
+			continue
+		}
+		starts := blockStarts(t, s.comp)
+		comp := s.comp[:(starts[len(starts)-1]+7)/8]
+		p, est, err := Estimate(bytes.NewReader(comp), int64(len(comp)), 4096)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var side bytes.Buffer
+		res, err := AnalyzeStream(context.Background(), bytes.NewReader(comp), int64(len(comp)), io.Discard, &side, &Options{Params: &p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := float64(res.Index.Side) / float64(res.Index.End)
+		if est > 2*got+0.002 || got > 2*est+0.002 {
+			t.Errorf("%s: estimated %.4f, cost %.4f", s.name, est, got)
+		}
+	}
 }
