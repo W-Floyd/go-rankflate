@@ -224,14 +224,17 @@ func emitBlk(bw *gzip.BitWriter, b *blk, plain []byte, hdr *[1]byte) error {
 func emitParsed(pc *parsed, lead, leadBits uint8, size int) ([]byte, error) {
 	bw := gzip.NewBitWriter(make([]byte, 0, size+8), lead, uint(leadBits))
 	var hdr [1]byte
+	var toks []gzip.Token
 	pos := pc.window
 	for k := range pc.blocks {
-		b := &pc.blocks[k]
+		b := pc.blocks[k]
 		n := b.plainLen()
 		if pos+n > len(pc.buf) {
 			return nil, fmt.Errorf("rankflate: block %d overruns the plain text", k)
 		}
-		if err := emitBlk(bw, b, pc.buf[pos:pos+n], &hdr); err != nil {
+		toks = b.expand(toks[:0], pc.buf[pos:pos+n])
+		b.tokens = toks
+		if err := emitBlk(bw, &b, pc.buf[pos:pos+n], &hdr); err != nil {
 			return nil, err
 		}
 		pos += n

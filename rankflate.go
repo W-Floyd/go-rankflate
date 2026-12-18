@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
-	"sync"
 
 	gzip "github.com/W-Floyd/go-rapidgzip"
 )
@@ -96,7 +95,7 @@ const maxScan = 64 << 20
 // parsed is a chunk's blocks and plain text, with the window before it.
 type parsed struct {
 	blocks   []blk
-	toks     []gzip.Token // the blocks' tokens, end-of-blocks included
+	toks     []gzip.Token // the blocks' compact tokens
 	buf      []byte       // window, then plain text
 	window   int
 	trailing uint8 // bits after the final block, if the chunk ends with it
@@ -150,11 +149,20 @@ func encode(p Params, pc *parsed, st *Stats, fitting, check bool) ([]byte, error
 	m.fitting, m.check = fitting, check
 	c.cat = catBlock
 	c.gamma(m.gCount, uint32(len(pc.blocks)))
+	pos := pc.window
+	var toks []gzip.Token
 	for k := range pc.blocks {
-		b := &pc.blocks[k]
-		if err := m.codeBlock(b, b.padBits); err != nil {
+		b := pc.blocks[k]
+		n := b.plainLen()
+		if pos+n > len(pc.buf) {
+			return nil, fmt.Errorf("rankflate: block %d overruns the plain text", k)
+		}
+		toks = b.expand(toks[:0], pc.buf[pos:pos+n])
+		b.tokens = toks
+		if err := m.codeBlock(&b, b.padBits); err != nil {
 			return nil, err
 		}
+		pos += n
 	}
 	if n := len(pc.blocks); n > 0 && pc.blocks[n-1].final {
 		m.codeTrailing(pc.trailing, pc.tbits)
@@ -168,39 +176,56 @@ func (b *blk) plainLen() int {
 		return int(b.len)
 	}
 	n := 0
-	for _, t := range b.tokens {
-		if l, _ := t.Match(); t.IsMatch() {
-			n += l
-		} else {
-			n++
-		}
+	for _, t := range b.ctoks {
+		n += tokenLen(t)
 	}
 	return n
 }
 
-// Chunks' plain text and token buffers, reused.
-var parsedBufs, parsedToks sync.Pool
+// litRun is, in a parsed block's compact tokens, a run of literals, their
+// count in the low bits: the bytes are the plain text's, and literal-heavy
+// text would otherwise cost 4 bytes of tokens per byte.
+const litRun gzip.Token = 1 << 29
+
+// tokenLen is the plain text a compact token covers.
+func tokenLen(t gzip.Token) int {
+	switch {
+	case t&litRun != 0:
+		return int(t &^ litRun)
+	case t.IsMatch():
+		l, _ := t.Match()
+		return l
+	}
+	return 1
+}
+
+// expand appends the block's tokens, its plain text from plain, to dst.
+func (b *blk) expand(dst []gzip.Token, plain []byte) []gzip.Token {
+	pos := 0
+	for _, t := range b.ctoks {
+		if t&litRun == 0 {
+			dst = append(dst, t)
+			pos += tokenLen(t)
+			continue
+		}
+		for _, c := range plain[pos : pos+int(t&^litRun)] {
+			dst = append(dst, gzip.LiteralToken(c))
+		}
+		pos += int(t &^ litRun)
+	}
+	return dst
+}
 
 // newParsed returns an empty chunk after window (its last 32 KiB), with
 // room for about size bytes of plain text.
 func newParsed(window []byte, size int) *parsed {
 	window = window[len(window)-min(len(window), windowSize):]
-	buf, _ := parsedBufs.Get().([]byte)
-	if cap(buf) < len(window)+size {
-		buf = make([]byte, 0, len(window)+size+size/4)
-	}
-	toks, _ := parsedToks.Get().([]gzip.Token)
-	return &parsed{buf: append(buf[:0], window...), window: len(window), toks: toks[:0]}
+	buf := make([]byte, 0, len(window)+size+size/4)
+	return &parsed{buf: append(buf, window...), window: len(window)}
 }
 
-// release returns the chunk's buffers for reuse; it must not be used after.
-func (pc *parsed) release() {
-	parsedBufs.Put(pc.buf[:0])
-	if cap(pc.toks) > 0 {
-		parsedToks.Put(pc.toks[:0])
-	}
-	pc.buf, pc.toks, pc.blocks = nil, nil, nil
-}
+// release drops the chunk's buffers: pooling them cost memory, not CPU.
+func (pc *parsed) release() { pc.buf, pc.toks, pc.blocks = nil, nil, nil }
 
 // add copies what the model needs of a parsed block, and its plain text.
 func (pc *parsed) add(b *gzip.Block, plain []byte) {
@@ -209,11 +234,29 @@ func (pc *parsed) add(b *gzip.Block, plain []byte) {
 		nb.header, nb.headerBits = bytes.Clone(b.Header), b.HeaderBits
 	}
 	if b.Type != 0 {
-		// Capacity for end-of-block, which emitting appends.
 		s := len(pc.toks)
-		pc.toks = append(pc.toks, b.Tokens...)
-		nb.tokens = pc.toks[s : len(pc.toks)-1 : len(pc.toks)]
+		pc.toks = compact(pc.toks, b.Tokens[:len(b.Tokens)-1])
+		nb.ctoks = pc.toks[s:len(pc.toks):len(pc.toks)]
 	}
 	pc.blocks = append(pc.blocks, nb)
 	pc.buf = append(pc.buf, plain...)
+}
+
+// compact appends toks to dst with each run of literals as one litRun.
+func compact(dst, toks []gzip.Token) []gzip.Token {
+	run := 0
+	for _, t := range toks {
+		if t.IsLiteral() {
+			run++
+			continue
+		}
+		if run > 0 {
+			dst, run = append(dst, litRun|gzip.Token(run)), 0
+		}
+		dst = append(dst, t)
+	}
+	if run > 0 {
+		dst = append(dst, litRun|gzip.Token(run))
+	}
+	return dst
 }

@@ -22,12 +22,10 @@ type Options struct {
 	// much plain text after its start; 0 means 1 MiB. The cuts depend only
 	// on the stream and ChunkSize.
 	ChunkSize int
-	// Params, if set, skip Detect; MaxK bounds Detect's K (0: 4096).
-	// Replaying a shorter search than the encoder's trades side
-	// information for speed in analysis and rebuild alike: on gzip -6 to
-	// -9 text, MaxK 32 gives about 3-4% of the stream in side information
-	// instead of 0.1%, for about 1.4-1.7x less search (BENCHMARKS.md's
-	// MAXK section).
+	// Params, if set, skip Detect; MaxK caps the K Detect fits (0: 4096),
+	// keeping the level it found. Replaying a shorter search than the
+	// encoder's trades side information for speed in analysis and rebuild
+	// alike: see BENCHMARKS.md's MAXK section.
 	Params *Params
 	MaxK   int
 	// Verify checks each chunk on its worker, for a few percent more CPU.
@@ -77,8 +75,9 @@ var ErrTooCostly = errors.New("rankflate: side information too costly")
 var ErrChunkTooLarge = errors.New("rankflate: chunk too large")
 
 // ErrPlainMismatch is a chunk whose plain text, as AnalyzeStream wrote it,
-// is not what its blocks give: a literal or match its tokens contradict,
-// or a stored block's bytes other than the stream's.
+// is not what its blocks give: a match its tokens contradict, or a stored
+// block's bytes other than the stream's. (A literal's byte is the plain
+// text's by construction; Verify checks its code.)
 var ErrPlainMismatch = errors.New("rankflate: plain text disagrees with the blocks")
 
 func (o *Options) get() Options {
@@ -135,12 +134,13 @@ type anaJob struct {
 // rapidgzip decodes the stream once, in parallel, handing over each block
 // with its tokens and plain text; a chunk ends at the first block boundary
 // ChunkSize or more past its start. Workers encode the chunks. At most
-// 2×Workers chunks wait for or are in encoding, each costing about 6× its
-// plain text (plain text, tokens, side information), and up to 16×Workers
-// finished ones wait in order holding only their side information, so
-// memory is about 12×Workers×ChunkSize plus rapidgzip's read-ahead, whose
-// chunks hold tokens too, whatever the stream's size. One block larger than
-// ChunkSize makes its chunk as large; MaxChunk bounds that.
+// 2×Workers chunks wait for or are in encoding, each holding its plain text
+// and tokens (a run of literals is one), and up to 16×Workers finished ones
+// wait in order holding only their side information; rapidgzip reads ahead
+// 2×Workers chunks of its own. Peak RSS is about 20 MiB per worker at the
+// default ChunkSize, VerifySample included, whatever the stream's size
+// (BENCHMARKS.md's LARGE section), and grows with ChunkSize. One block
+// larger than ChunkSize makes its chunk as large; MaxChunk bounds that.
 func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side io.Writer, o *Options) (*Result, error) {
 	opt := o.get()
 	opt.Progress.start(PhaseDetecting, size)
@@ -312,11 +312,11 @@ func compressedBytes(pc *parsed) int64 {
 			bits += 8 * int64(b.len)
 			continue
 		}
-		for _, t := range b.tokens {
-			if t.IsMatch() {
-				bits += 24
+		for _, t := range b.ctoks {
+			if t&litRun != 0 {
+				bits += 8 * int64(t&^litRun)
 			} else {
-				bits += 8
+				bits += 24
 			}
 		}
 	}
@@ -343,6 +343,11 @@ func analyzeJob(ps []Params, base float64, r io.ReaderAt, size int64, j *anaJob,
 		return err
 	}
 	j.plain = int64(len(pc.buf) - pc.window)
+	for _, b := range pc.blocks {
+		if b.typ == 0 {
+			j.stored += int64(b.len)
+		}
+	}
 	j.ownedEnd = pc.ownedEnd()
 	var err error
 	if j.side, j.adapted, err = encodeAdapted(ps, base, src, pc, j.start, o); err != nil {

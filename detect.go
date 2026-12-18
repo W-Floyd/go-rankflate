@@ -4,6 +4,8 @@ import (
 	"io"
 	"slices"
 	"sort"
+
+	gzip "github.com/W-Floyd/go-rapidgzip"
 )
 
 // zlibConfig is zlib's configuration table: good_length, max_lazy,
@@ -37,8 +39,10 @@ const detectSample = 1 << 20
 // endBit may be -1 for "as far as needed"): on its first MiB of plain text
 // in Huffman blocks, within its first 64 MiB. It tries zlib's levels, each
 // with every position inserted and with zlib's fast-level rule, with zlib's
-// and zlib-ng's hash, with up to maxK candidates, and returns those giving
-// the least side information.
+// and zlib-ng's hash, at their full search, and returns those giving the
+// least side information, with K capped at maxK: the encoder's search
+// replayed shorter, trading side information for speed. (Fitting at the
+// cap instead picks deeper-searching levels, which cost as much again.)
 func Detect(r io.ReaderAt, size, startBit, endBit int64, window []byte, maxK int) (Params, error) {
 	pc, err := parseChunk(r, size, startBit, endBit, window, detectSample)
 	if err != nil {
@@ -48,11 +52,10 @@ func Detect(r io.ReaderAt, size, startBit, endBit int64, window []byte, maxK int
 }
 
 // candidates are the parameter sets Detect tries.
-func candidates(maxK int) []Params {
+func candidates() []Params {
 	var ps []Params
 	for level := 1; level <= 9; level++ {
 		p := ZlibParams(level, 0)
-		p.K = min(p.K, maxK)
 		q := p
 		if level <= 3 {
 			q.MaxInsert = 0
@@ -90,15 +93,19 @@ func fitRanked(pc *parsed, maxK, n int) ([]Params, error) {
 
 // halve ranks the candidates on pc by successive halving: all on a
 // sixteenth of sample bytes of plain text in Huffman blocks, the best 8 on
-// a quarter, the best n (2 at least) on all of it.
+// a quarter, the best n (2 at least) on all of it; then caps their K at
+// maxK.
 func halve(pc *parsed, maxK, n, sample int) ([]Params, error) {
-	ps := candidates(maxK)
+	ps := candidates()
 	for _, round := range []struct{ plain, keep int }{{sample / 16, max(8, n)}, {sample / 4, max(2, n)}, {sample, n}} {
 		view := pc.prefix(round.plain)
 		var err error
 		if ps, err = rank(ps, view, round.keep); err != nil {
 			return nil, err
 		}
+	}
+	for i := range ps {
+		ps[i].K = min(ps[i].K, maxK)
 	}
 	return ps, nil
 }
@@ -142,17 +149,19 @@ func (pc *parsed) prefix(n int) *parsed {
 			pos += int(b.len)
 			continue
 		}
-		for i, t := range b.tokens {
-			l := 1
-			if t.IsMatch() {
-				l, _ = t.Match()
+		for i, t := range b.ctoks {
+			l := tokenLen(t)
+			if t&litRun != 0 && huff+l > n {
+				l = max(1, n-huff) // a run is cut where the prefix ends
+				t = litRun | gzip.Token(l)
 			}
 			pos += l
 			huff += l
-			if huff >= n && (k+1 < len(pc.blocks) || i+1 < len(b.tokens)) {
+			if huff >= n && (k+1 < len(pc.blocks) || i+1 < len(b.ctoks) || t != b.ctoks[i]) {
 				v := *pc
 				cut := b
-				cut.tokens, cut.final, cut.end = b.tokens[:i+1], false, -1
+				cut.ctoks = append(slices.Clone(b.ctoks[:i]), t)
+				cut.final, cut.end = false, -1
 				v.blocks = append(slices.Clone(pc.blocks[:k]), cut)
 				v.buf, v.tbits, v.endBit = pc.buf[:pos], 0, -1
 				return &v

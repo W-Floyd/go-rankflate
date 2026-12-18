@@ -408,6 +408,20 @@ func TestStream(t *testing.T) {
 	}
 }
 
+// storedBytes is the plain text in comp's stored blocks.
+func storedBytes(t *testing.T, comp []byte) int64 {
+	var n int64
+	if _, _, _, err := gzip.ParseBlocks(bytes.NewReader(comp), int64(len(comp)), 0, nil, func(b *gzip.Block, _ []byte) error {
+		if b.Type == 0 {
+			n += int64(b.Len)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
 func checkStream(t *testing.T, s testStream, r *rand.Rand) {
 	ctx := context.Background()
 	{
@@ -435,6 +449,9 @@ func checkStream(t *testing.T, s testStream, r *rand.Rand) {
 				}
 				if !bytes.Equal(plain.Bytes(), s.want) {
 					t.Fatalf("%s %+v: plain differs", s.name, o)
+				}
+				if want := storedBytes(t, comp); res.Stored != want {
+					t.Fatalf("%s %+v: Stored %d, want %d", s.name, o, res.Stored, want)
 				}
 				if x.End != int64(len(comp)) || x.Plain != int64(plain.Len()) || x.Side != int64(side.Len()) {
 					t.Fatalf("%s %+v: index totals %d/%d/%d, want %d/%d/%d", s.name, o, x.End, x.Plain, x.Side, len(comp), plain.Len(), side.Len())
