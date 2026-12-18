@@ -16,7 +16,7 @@ func runGoBench(root string, args []string) error {
 	fs, fl := newFlags("go", root)
 	benchtime := fs.String("benchtime", "1s", "go test -benchtime")
 	count := fs.Int("count", 1, "go test -count")
-	bench := fs.String("bench", "^Benchmark", "go test -bench pattern")
+	bench := fs.String("bench", "^Benchmark(Detect|Analyze|Rebuild)$", "go test -bench pattern")
 	_ = fs.Parse(args)
 	comp, err := ensureCorpus(root, *fl.corpus)
 	if err != nil {

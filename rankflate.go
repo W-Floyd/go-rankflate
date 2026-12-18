@@ -9,7 +9,6 @@
 package rankflate
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -88,13 +87,7 @@ func parseChunk(r io.ReaderAt, size, startBit, endBit int64, window []byte, limi
 		if endBit >= 0 && b.EndBit > endBit {
 			return fmt.Errorf("rankflate: block %d-%d crosses end bit %d", b.StartBit, b.EndBit, endBit)
 		}
-		nb := blk{final: b.Final, typ: b.Type, pad: b.Pad, padBits: b.PadBits, len: b.Len}
-		if b.Type == 2 {
-			nb.header, nb.headerBits = bytes.Clone(b.Header), b.HeaderBits
-		}
-		if b.Type != 0 {
-			nb.tokens = append([]gzip.Token(nil), b.Tokens[:len(b.Tokens)-1]...)
-		}
+		nb := blockOf(b)
 		pc.blocks = append(pc.blocks, nb)
 		pc.buf = append(pc.buf, plain...)
 		if !b.Final && (b.EndBit == endBit || endBit < 0 && len(pc.buf)-pc.window >= limit) {

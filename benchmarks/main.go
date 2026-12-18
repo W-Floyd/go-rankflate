@@ -2,6 +2,7 @@
 //
 //	go run . go      # the root package's Go benchmarks on the corpus
 //	go run . corpus  # side information and speed per corpus stream, with preflate
+//	go run . scaling # throughput of chunks analyzed and rebuilt by 1-16 workers
 //	go run . all
 //
 // Run it from this directory; -h after a section lists its flags. Progress
@@ -30,6 +31,7 @@ var sections = []struct {
 }{
 	{"go", runGoBench},
 	{"corpus", runCorpus},
+	{"scaling", runScaling},
 }
 
 func main() {

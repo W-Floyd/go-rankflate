@@ -4,6 +4,21 @@ Turns a raw deflate stream into its plain text plus small side information,
 and rebuilds the exact original bits from the two. Pure Go, after
 grittibanzli; the alternative to preflate.
 
+Whole streams, on every core:
+
+```go
+side, err := rankflate.AnalyzeStream(r, size, plainOut, nil) // nil: Detect, GOMAXPROCS workers, 1 MiB chunks
+err = rankflate.RebuildStream(side, plainReaderAt, w, nil)
+```
+
+One goroutine parses ahead and cuts chunks at block boundaries; workers
+analyze them; the plain text comes out in order. Rebuild reads each chunk's
+window and plain text from the `ReaderAt` and joins the chunks' boundary bits
+in order. Throughput scales nearly linearly with workers (see the SCALING
+section of [BENCHMARKS.md](BENCHMARKS.md)).
+
+Chunk by chunk, for callers that place their own cuts:
+
 ```go
 p, err := rankflate.Detect(r, size, startBit, -1, window, 4096)
 side, err := rankflate.Analyze(p, r, size, startBit, endBit, window, plainOut)

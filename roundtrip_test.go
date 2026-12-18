@@ -385,3 +385,35 @@ func FuzzRoundTrip(f *testing.F) {
 		}
 	})
 }
+
+// TestStream requires AnalyzeStream and RebuildStream to round-trip every
+// corpus stream with one worker and with several, at a chunk size that
+// cuts most streams many times.
+func TestStream(t *testing.T) {
+	for _, s := range toolStreams(t) {
+		starts := blockStarts(t, s.comp)
+		comp := s.comp[:(starts[len(starts)-1]+7)/8]
+		for _, o := range []*Options{nil, {Workers: 1, ChunkSize: 1}, {Workers: 7, ChunkSize: 40 << 10}} {
+			var plain, out bytes.Buffer
+			side, err := AnalyzeStream(bytes.NewReader(comp), int64(len(comp)), &plain, o)
+			if err != nil {
+				t.Fatalf("%s %+v: %v", s.name, o, err)
+			}
+			if !bytes.Equal(plain.Bytes(), s.want) {
+				t.Fatalf("%s %+v: plain differs", s.name, o)
+			}
+			if err := RebuildStream(side, bytes.NewReader(plain.Bytes()), &out, o); err != nil {
+				t.Fatalf("%s %+v: rebuild: %v", s.name, o, err)
+			}
+			if !bytes.Equal(out.Bytes(), comp) {
+				t.Fatalf("%s %+v: rebuilt %d bytes differ from %d at %d", s.name, o, out.Len(), len(comp), firstDiff(out.Bytes(), comp))
+			}
+			bad := slices.Clone(side)
+			bad[len(bad)/2] ^= 0x10
+			var got bytes.Buffer
+			if err := RebuildStream(bad, bytes.NewReader(plain.Bytes()), &got, o); err == nil && !bytes.Equal(got.Bytes(), comp) {
+				t.Errorf("%s %+v: corrupt side information rebuilt different bits without an error", s.name, o)
+			}
+		}
+	}
+}
