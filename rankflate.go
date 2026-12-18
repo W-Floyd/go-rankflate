@@ -86,6 +86,9 @@ func parseHeader(side []byte) (h header, rest []byte, err error) {
 
 var errStop = errors.New("stop")
 
+// maxScan bounds the plain text Detect reads looking for Huffman blocks.
+const maxScan = 64 << 20
+
 // parsed is a chunk's blocks and plain text, with the window before it.
 type parsed struct {
 	blocks   []blk
@@ -97,12 +100,15 @@ type parsed struct {
 }
 
 // parseChunk reads blocks from startBit up to endBit (or, with endBit < 0,
-// until the plain text passes limit bytes or the final block; limit < 0
-// means the final block).
+// until the plain text in Huffman blocks passes limit bytes, all the plain
+// text passes maxScan, or the final block; limit < 0 means the final block).
+// Detect samples this way: a stream can open with megabytes of stored
+// blocks, which say nothing of the encoder.
 func parseChunk(r io.ReaderAt, size, startBit, endBit int64, window []byte, limit int) (*parsed, error) {
 	window = window[len(window)-min(len(window), windowSize):]
 	pc := &parsed{window: len(window)}
 	pc.buf = append(pc.buf, window...)
+	huff := 0
 	end, tr, tbits, err := gzip.ParseBlocks(r, size, startBit, window, func(b *gzip.Block, plain []byte) error {
 		if endBit >= 0 && b.EndBit > endBit {
 			return fmt.Errorf("rankflate: block %d-%d crosses end bit %d", b.StartBit, b.EndBit, endBit)
@@ -110,7 +116,10 @@ func parseChunk(r io.ReaderAt, size, startBit, endBit int64, window []byte, limi
 		nb := blockOf(b)
 		pc.blocks = append(pc.blocks, nb)
 		pc.buf = append(pc.buf, plain...)
-		if !b.Final && (b.EndBit == endBit || endBit < 0 && limit >= 0 && len(pc.buf)-pc.window >= limit) {
+		if b.Type != 0 {
+			huff += len(plain)
+		}
+		if !b.Final && (b.EndBit == endBit || endBit < 0 && limit >= 0 && (huff >= limit || len(pc.buf)-pc.window >= maxScan)) {
 			return errStop
 		}
 		return nil

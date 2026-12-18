@@ -59,7 +59,7 @@ func testPayloads(t testing.TB) map[string][]byte {
 		"mixed": mixed,
 		"zeros": make([]byte, 300<<10),
 		// Golden vectors': small, with stored and Huffman blocks.
-		"vec": slices.Concat(text[:20<<10], random[:6<<10], text[20<<10:30<<10]),
+		"vec":   slices.Concat(text[:20<<10], random[:6<<10], text[20<<10:30<<10]),
 		"short": []byte("hello, hello, hello world"),
 		"empty": nil,
 	}

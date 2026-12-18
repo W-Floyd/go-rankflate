@@ -95,9 +95,11 @@ type anaJob struct {
 // rapidgzip decodes the plain text in parallel and reports every block
 // boundary; a chunk ends at the first boundary ChunkSize or more past its
 // start. Workers parse and encode the chunks. At most 2×Workers chunks are
-// in flight, each costing about 6× its plain text (plain text, tokens, side
-// information), so memory is about 12×Workers×ChunkSize plus rapidgzip's
-// read-ahead, whatever the stream's size. One block larger than ChunkSize
+// being parsed or encoded, each costing about 6× its plain text (plain
+// text, tokens, side information), and up to 16×Workers finished ones wait
+// in order holding only their side information, so memory is about
+// 12×Workers×ChunkSize plus rapidgzip's read-ahead, whatever the stream's
+// size. One block larger than ChunkSize
 // makes its chunk as large; MaxChunk bounds that.
 func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side io.Writer, o *Options) (*Result, error) {
 	opt := o.get()
@@ -108,10 +110,16 @@ func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
+	// work bounds the chunks parsed or being parsed, which hold their plain
+	// text and tokens; reorder bounds the finished ones waiting for the
+	// slower before them, which hold only their side information. Freeing
+	// work at the collector instead would let one slow chunk at the head
+	// stall every worker.
 	n := opt.Workers
 	jobs := make(chan *anaJob, n)
-	order := make(chan *anaJob, 2*n)
-	slots := make(chan struct{}, 2*n)
+	order := make(chan *anaJob, reorderChunks*n)
+	work := make(chan struct{}, 2*n)
+	reorder := make(chan struct{}, reorderChunks*n)
 	var wg sync.WaitGroup
 	for range n {
 		wg.Go(func() {
@@ -121,6 +129,8 @@ func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 				} else {
 					j.err = context.Cause(ctx)
 				}
+				j.window = nil
+				<-work
 				close(j.done)
 			}
 		})
@@ -135,7 +145,7 @@ func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 		failed := false
 		for j := range order {
 			<-j.done
-			<-slots
+			<-reorder
 			if failed {
 				continue
 			}
@@ -164,10 +174,12 @@ func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 	}()
 
 	perr := splitStream(ctx, r, size, &opt, plain, func(j *anaJob) bool {
-		select {
-		case slots <- struct{}{}:
-		case <-ctx.Done():
-			return false
+		for _, sem := range []chan struct{}{reorder, work} {
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return false
+			}
 		}
 		order <- j
 		jobs <- j
@@ -188,6 +200,10 @@ func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 	}
 	return res, nil
 }
+
+// reorderChunks×Workers finished chunks may wait for a slower one before
+// them; each holds only its side information.
+const reorderChunks = 16
 
 func streamParams(r io.ReaderAt, size int64, o *Options) (Params, error) {
 	if o.Params != nil {

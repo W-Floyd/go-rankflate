@@ -28,15 +28,16 @@ func ZlibParams(level, k int) Params {
 // zlibMaxDist is zlib's MAX_DIST: 32 KiB less MIN_LOOKAHEAD.
 const zlibMaxDist = windowSize - (maxMatch + minMatch + 1)
 
-// detectSample is how much plain text Detect fits on.
+// detectSample is how much plain text in Huffman blocks Detect fits on,
+// within the first maxScan bytes.
 const detectSample = 1 << 20
 
 // Detect fits parameters on the start of a chunk (as Analyze takes it, but
-// endBit may be -1 for "as far as needed"): it tries zlib's levels, each
-// with every position inserted and with zlib's fast-level rule, with
-// zlib's and zlib-ng's hash, and with
-// up to maxK candidates, and returns those giving the least side
-// information.
+// endBit may be -1 for "as far as needed"): on its first MiB of plain text
+// in Huffman blocks, within its first 64 MiB. It tries zlib's levels, each
+// with every position inserted and with zlib's fast-level rule, with zlib's
+// and zlib-ng's hash, with up to maxK candidates, and returns those giving
+// the least side information.
 func Detect(r io.ReaderAt, size, startBit, endBit int64, window []byte, maxK int) (Params, error) {
 	pc, err := parseChunk(r, size, startBit, endBit, window, detectSample)
 	if err != nil {
@@ -99,23 +100,23 @@ func fit(pc *parsed, maxK int) (Params, error) {
 }
 
 // prefix returns the chunk's first blocks holding at least n bytes of plain
-// text, or all of it.
+// text in Huffman blocks, or all of it.
 func (pc *parsed) prefix(n int) *parsed {
-	pos := pc.window
+	pos, huff := pc.window, 0
 	for k, b := range pc.blocks {
 		if b.typ == 0 {
 			pos += int(b.len)
 		} else {
 			for _, t := range b.tokens {
+				l := 1
 				if t.IsMatch() {
-					l, _ := t.Match()
-					pos += l
-				} else {
-					pos++
+					l, _ = t.Match()
 				}
+				pos += l
+				huff += l
 			}
 		}
-		if pos-pc.window >= n && k+1 < len(pc.blocks) {
+		if huff >= n && k+1 < len(pc.blocks) {
 			v := *pc
 			v.blocks, v.buf, v.tbits = pc.blocks[:k+1], pc.buf[:pos], 0
 			return &v
