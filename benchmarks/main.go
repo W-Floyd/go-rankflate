@@ -2,7 +2,9 @@
 //
 //	go run . go      # the root package's Go benchmarks on the corpus
 //	go run . corpus  # side information and speed per corpus stream, with preflate
-//	go run . scaling # throughput of chunks analyzed and rebuilt by 1-16 workers
+//	go run . scaling   # throughput of chunks analyzed and rebuilt by 1-16 workers
+//	go run . chunksize # side information against chunk size
+//	go run . large     # a GiB-scale stored-heavy gzip: time and peak RSS by workers
 //	go run . all
 //
 // Run it from this directory; -h after a section lists its flags. Progress
@@ -32,6 +34,8 @@ var sections = []struct {
 	{"go", runGoBench},
 	{"corpus", runCorpus},
 	{"scaling", runScaling},
+	{"chunksize", runChunkSize},
+	{"large", runLarge},
 }
 
 func main() {
@@ -45,6 +49,12 @@ func main() {
 		log.Fatal(err)
 	}
 	name, args := os.Args[1], os.Args[2:]
+	if name == "large-run" { // large's subprocess
+		if err := largeRun(args); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	for _, s := range sections {
 		if name == s.name || name == "all" {
 			if err := s.run(root, args); err != nil {

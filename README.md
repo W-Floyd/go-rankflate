@@ -1,69 +1,101 @@
 # go-rankflate
 
-Turns a raw deflate stream into its plain text plus small side information,
-and rebuilds the exact original bits from the two. Pure Go, after
-grittibanzli; the alternative to preflate.
-
-Whole streams, on every core:
-
-```go
-side, err := rankflate.AnalyzeStream(r, size, plainOut, nil) // nil: Detect, GOMAXPROCS workers, 1 MiB chunks
-err = rankflate.RebuildStream(side, plainReaderAt, w, nil)
-```
-
-One goroutine parses ahead and cuts chunks at block boundaries; workers
-analyze them; the plain text comes out in order. Rebuild reads each chunk's
-window and plain text from the `ReaderAt` and joins the chunks' boundary bits
-in order. Throughput scales nearly linearly with workers (see the SCALING
-section of [BENCHMARKS.md](BENCHMARKS.md)).
-
-Chunk by chunk, for callers that place their own cuts:
+Turns a raw deflate stream into its plain text plus small side information
+and an index, and rebuilds the exact original bytes from them, whole or a
+range of chunks at a time. Pure Go, after grittibanzli; the alternative to
+preflate.
 
 ```go
-p, err := rankflate.Detect(r, size, startBit, -1, window, 4096)
-side, err := rankflate.Analyze(p, r, size, startBit, endBit, window, plainOut)
-pending, pendingBits, err := rankflate.Rebuild(p, side, plain, window, uint(startBit&7), w)
+// Analysis: plain text and side information stream out in order.
+res, err := rankflate.AnalyzeStream(ctx, r, size, plainW, sideW, &rankflate.Options{
+	Verify:  true, // rebuild every chunk on its worker and compare
+	MaxSide: 0.02, // give up early (ErrTooCostly) past 2% of the stream
+})
+idx := res.Index.Encode() // store apart; res.Index.End is the stream's length
+
+// Rebuild everything, or chunks from..to-1 given the 32 KiB before them.
+var x rankflate.Index
+err = x.Parse(idx)
+err = rankflate.RebuildStream(ctx, &x, plainR, sideR, w, nil)
+err = rankflate.RebuildChunks(ctx, &x, from, to, window, plainR, sideR, w, nil)
 ```
 
-A chunk is any run of blocks; it needs only the 32 KiB of plain text before
-it, so chunks analyze and rebuild independently and in parallel. Rebuild
-leaves the first byte's lower `leadBits` zero and returns the last byte's
-pending bits: OR consecutive chunks' boundary bytes together (see
-`roundTrip` in `roundtrip_test.go`). A chunk ending with the final block also
-holds the bits after it up to the byte boundary.
+- **Chunks.** A chunk ends at the first block boundary `ChunkSize` (1 MiB)
+  or more past its start. Cuts depend only on the stream and `ChunkSize`, so
+  side information and index are byte-identical whatever `Workers` is.
+  rapidgzip decodes the plain text in parallel and reports the boundaries;
+  workers parse and encode chunks; at most 2×`Workers` are in flight.
+- **Bytes.** Chunk k owns the stream's bytes from its `Byte` up to the next
+  chunk's; a byte two chunks share is the later chunk's, whose side
+  information holds the earlier chunk's bits of it. Each chunk's side
+  information carries a CRC-32C of the bytes it owns, so a range rebuild
+  checks only what it reads; wrong side information or plain text gives an
+  error, never wrong bytes reported as right.
+- **The stream** may end before `size`: what follows its final block (a
+  gzip trailer, another member) is not read; `Index.End` is its length.
+- **Memory** is about 12×`Workers`×`ChunkSize` plus rapidgzip's read-ahead,
+  whatever the stream's size. One deflate block larger than `ChunkSize`
+  makes its chunk as large; `MaxChunk` fails such a stream with
+  `ErrChunkTooLarge`.
+- **Judging a stream first.** `Estimate` fits the parameters on the first
+  MiB and forecasts the side information's share; `MaxSide` stops a full
+  analysis as soon as it passes a bound.
+- **Progress, cancellation.** `Options.Progress` gets the bytes consumed at
+  most once a second; the context cancels. `Result` reports the parameters,
+  chunk count, side bytes and the plain text in stored blocks.
+
+The chunk API underneath, for callers that place their own cuts:
+`Detect`, `Analyze(p, r, size, startBit, endBit, window, plain)` and
+`Rebuild(p, side, plain, window, w)`.
+
+## Format
+
+`Version` (1) is the first byte of each chunk's side information and of an
+encoded `Index`. It is frozen: side information and indexes at Version V
+rebuild with every later release that still claims V. `testdata/golden`
+holds vectors (zlib, zlib-ng, libdeflate, 7-Zip, compress/flate, stored)
+that `TestGolden` rebuilds; it also requires analysis to give the same bytes
+again, for content-addressed stores. Each chunk's header carries its
+parameters, so a range rebuild never needs chunk 0.
 
 ## Method
 
 The predictor is fed only plain text, identically in analysis and rebuild
-(one code path, a range coder that encodes or decodes):
+(one code path over a range coder that encodes or decodes):
 
-- Hash chains over 3-byte prefixes (zlib's hash) or 4-byte prefixes
-  (zlib-ng's). Each chain holds the same entries as the encoder's, so
-  `K` (the entries searched) equal to the encoder's `max_chain` reproduces
-  its choices.
+- Hash chains over 3-byte prefixes (zlib's hash) or 4-byte ones
+  (zlib-ng's), holding the same entries as the encoder's, so `K` (entries
+  searched) equal to the encoder's `max_chain` reproduces its choices.
 - zlib's `longest_match` and lazy rule (`MaxLazy`, `GoodLength`,
-  `NiceLength`, `TooFar`, `MaxDist`), zlib's fast-level insert rule
+  `NiceLength`, `TooFar`, `MaxDist`), its fast-level insert rule
   (`MaxInsert`), and zlib-ng's minimum length 4 and early exit.
 - Coded against the prediction: literal or match, length, and distance as
   the hop count among candidates at least that long, with an escape to the
   raw distance.
-- Dynamic headers are predicted with zlib's tree construction from the
-  block's token counts, verbatim when that misses. Stored blocks code LEN
-  (usually "as before"), padding, and nothing else. Their data is hashed
-  lazily, only the last 32 KiB before the next Huffman block.
+- Dynamic headers predicted with zlib's tree construction from the block's
+  token counts, verbatim when that misses. Stored blocks cost their LEN
+  (usually "as before") and padding; their data is hashed lazily, only the
+  last 32 KiB before the next Huffman block.
 - `Detect` fits the parameters by successive halving over zlib's and
-  zlib-ng's level presets, on the first MiB.
+  zlib-ng's level presets on the first MiB.
 
-Side information starts with a version byte (`Version`), then the
-parameters, the lead bit offset and a CRC-32C of the chunk's bits. Rebuild
-checks that CRC, so malformed side information, or the wrong plain text or
-window, gives an error and never wrong bits.
+### Why Verify
+
+Analysis and rebuild run one model, so encoder and decoder cannot disagree
+on a prediction; the fuzz target and the round-trip tests (every corpus
+stream from compress/flate, gzip, pigz, libdeflate, 7-Zip and zlib-ng, cut
+at random block boundaries, every block a chunk of its own, corrupted side
+information) back that. `Verify` still rebuilds each chunk and compares
+bytes, for callers that delete the original; BENCHMARKS.md's SCALING
+section gives its cost.
 
 ## Measurements
 
 [BENCHMARKS.md](BENCHMARKS.md) is generated: `cd benchmarks && go run . all`
 (`-toolchain 1.100.0` if the default rustc is too old for preflate-rs). Its
-`corpus` section builds the corpus with `scripts/corpus.sh` and compares each
-stream with the preflate-rs checkout beside this repository, recording which
-commit that was. Its `go` section is this package's benchmarks; run them
-alone with `RANKFLATE_CORPUS=DIR/comp go test -bench .`.
+sections: `go` (package benchmarks), `corpus` (side information and speed
+per stream against the preflate-rs checkout beside this repository,
+recording its commit), `scaling` (1-16 workers, with and without Verify),
+`chunksize` (side information against chunk size), `large` (a GiB-scale
+stored-heavy gzip: time and peak RSS by workers). `scripts/corpus.sh` builds
+the corpus.
