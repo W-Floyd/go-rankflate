@@ -40,8 +40,10 @@ err = rankflate.RebuildChunks(ctx, &x, from, to, window, plainR, sideR, w, nil)
 - **Judging a stream first.** `Estimate` fits the parameters on the first
   MiB and forecasts the side information's share; `MaxSide` stops a full
   analysis as soon as it passes a bound.
-- **Progress, cancellation.** `Options.Progress` gets the bytes consumed at
-  most once a second; the context cancels. `Result` reports the parameters,
+- **Progress, cancellation.** `Options.Progress` is a `*Progress` to poll
+  (`Snapshot`: phase, bytes done of total, chunks, busy workers); the
+  context cancels. Each chunk's plain text is checked by CRC-32C against
+  the chunk's own parse (`ErrPlainMismatch`). `Result` reports the parameters,
   chunk count, side bytes and the plain text in stored blocks.
 
 The chunk API underneath, for callers that place their own cuts:
