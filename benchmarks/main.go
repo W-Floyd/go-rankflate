@@ -7,6 +7,7 @@
 //	go run . chunksize # side information against chunk size
 //	go run . large     # a GiB-scale stored-heavy gzip: time and peak RSS by workers
 //	go run . all
+//	go run . probe [-workers N -verify -sample N -maxk K -heap F -cpu F] FILE.gz
 //
 // Run it from this directory; -h after a section lists its flags. Progress
 // goes to stderr with timestamps; the finished section to stdout. Both
@@ -45,6 +46,12 @@ func main() {
 	log.SetPrefix("benchmarks: ")
 	if len(os.Args) < 2 {
 		usage()
+	}
+	if os.Args[1] == "probe" { // a one-off measurement, anywhere
+		if err := runProbe(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	root, err := repoRoot()
 	if err != nil {
