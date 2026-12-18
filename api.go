@@ -59,6 +59,7 @@ func encodeChunk(p Params, r io.ReaderAt, pc *parsed, start int64, st *Stats) ([
 	if h.crc, err = sourceCRC(r, start>>3, pc.ownedEnd()); err != nil {
 		return nil, err
 	}
+	h.plainCRC = crc32.Checksum(pc.buf[pc.window:], castagnoli)
 	payload, err := encode(p, pc, st, false)
 	if err != nil {
 		return nil, err
@@ -116,6 +117,9 @@ func rebuild(side, plain, window []byte, w io.Writer) (Params, error) {
 	p := h.p
 	if !p.valid() {
 		return p, fmt.Errorf("rankflate: invalid params %v", p)
+	}
+	if crc32.Checksum(plain, castagnoli) != h.plainCRC {
+		return p, errPlainText
 	}
 	window = window[len(window)-min(len(window), windowSize):]
 	buf := make([]byte, len(window)+len(plain))
@@ -207,3 +211,5 @@ func rebuild(side, plain, window []byte, w io.Writer) (Params, error) {
 }
 
 var errChecksum = errors.New("rankflate: rebuilt bits fail the checksum")
+
+var errPlainText = errors.New("rankflate: plain text is not the chunk's")

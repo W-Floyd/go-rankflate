@@ -389,9 +389,15 @@ func FuzzRoundTrip(f *testing.F) {
 // corpus stream, with the same side information and index whatever the
 // worker count, and RebuildChunks to rebuild random ranges of chunks.
 func TestStream(t *testing.T) {
-	ctx := context.Background()
 	r := rand.New(rand.NewPCG(7, 8))
 	for _, s := range toolStreams(t) {
+		t.Run(s.name, func(t *testing.T) { checkStream(t, s, r) })
+	}
+}
+
+func checkStream(t *testing.T, s testStream, r *rand.Rand) {
+	ctx := context.Background()
+	{
 		starts := blockStarts(t, s.comp)
 		comp := s.comp[:(starts[len(starts)-1]+7)/8]
 		// Bytes after the stream, as a gzip trailer, are not read.
@@ -399,14 +405,21 @@ func TestStream(t *testing.T) {
 		for _, cs := range []int{1, 40 << 10, 0} {
 			var ref []byte
 			var refIdx []byte
-			for _, workers := range []int{1, 7} {
-				o := &Options{Workers: workers, ChunkSize: cs, Verify: workers == 7}
+			for _, workers := range []int{1, 16} {
+				pr := new(Progress)
+				o := &Options{Workers: workers, ChunkSize: cs, Verify: workers == 16, Progress: pr}
 				var plain, side, out bytes.Buffer
+				stop := pollProgress(t, pr)
 				res, err := AnalyzeStream(ctx, bytes.NewReader(src), int64(len(src)), &plain, &side, o)
+				stop()
 				if err != nil {
 					t.Fatalf("%s %+v: %v", s.name, o, err)
 				}
 				x := res.Index
+				if sn := pr.Snapshot(); sn.Phase != PhaseDone || sn.Done != x.End || sn.Total != x.End || sn.SideBytes != x.Side ||
+					sn.ChunksDone != int64(len(x.Chunks)) || sn.DecodedPlain != x.Plain || sn.ChunksInFlight != 0 || sn.ChunksWaiting != 0 {
+					t.Fatalf("%s %+v: analysis progress at the end %+v", s.name, o, sn)
+				}
 				if !bytes.Equal(plain.Bytes(), s.want) {
 					t.Fatalf("%s %+v: plain differs", s.name, o)
 				}
@@ -423,8 +436,15 @@ func TestStream(t *testing.T) {
 				} else if !bytes.Equal(ref, side.Bytes()) || !bytes.Equal(refIdx, enc) {
 					t.Fatalf("%s chunk size %d: output depends on the worker count", s.name, cs)
 				}
-				if err := RebuildStream(ctx, &x, bytes.NewReader(plain.Bytes()), bytes.NewReader(side.Bytes()), &out, o); err != nil {
+				stop = pollProgress(t, pr)
+				err = RebuildStream(ctx, &x, bytes.NewReader(plain.Bytes()), bytes.NewReader(side.Bytes()), &out, o)
+				stop()
+				if err != nil {
 					t.Fatalf("%s %+v: rebuild: %v", s.name, o, err)
+				}
+				if sn := pr.Snapshot(); sn.Phase != PhaseDone || sn.Done != int64(out.Len()) || sn.Total != sn.Done ||
+					sn.PlainRead != x.Plain || sn.SideRead != x.Side || sn.ChunksDone != int64(len(x.Chunks)) {
+					t.Fatalf("%s %+v: rebuild progress at the end %+v", s.name, o, sn)
 				}
 				if !bytes.Equal(out.Bytes(), comp) {
 					t.Fatalf("%s %+v: rebuilt %d bytes differ from %d at %d", s.name, o, out.Len(), len(comp), firstDiff(out.Bytes(), comp))
@@ -443,14 +463,78 @@ func TestStream(t *testing.T) {
 				if err != nil || !bytes.Equal(out.Bytes(), comp[a.Byte:end]) {
 					t.Fatalf("%s %+v: chunks %d-%d: %v", s.name, o, from, to, err)
 				}
+				if sn := pr.Snapshot(); sn.Phase != PhaseDone || sn.Done != int64(out.Len()) || sn.Total != sn.Done || sn.ChunksDone != int64(to-from) {
+					t.Fatalf("%s %+v: chunks %d-%d: progress at the end %+v", s.name, o, from, to, sn)
+				}
 				bad := slices.Clone(side.Bytes())
 				bad[len(bad)/2] ^= 0x10
 				out.Reset()
-				if err := RebuildStream(ctx, &x, bytes.NewReader(pl), bytes.NewReader(bad), &out, o); err == nil && !bytes.Equal(out.Bytes(), comp) {
+				err = RebuildStream(ctx, &x, bytes.NewReader(pl), bytes.NewReader(bad), &out, o)
+				if err == nil && !bytes.Equal(out.Bytes(), comp) {
 					t.Errorf("%s %+v: corrupt side information rebuilt different bytes without an error", s.name, o)
+				}
+				if sn := pr.Snapshot(); err != nil && (sn.Phase != PhaseFailed || sn.Done >= sn.Total) {
+					t.Errorf("%s %+v: failed rebuild's progress %+v", s.name, o, sn)
 				}
 			}
 		}
+	}
+}
+
+// pollProgress samples p from a goroutine until stopped, requiring Done to
+// grow monotonically within a run, stay within Total, and reach it only in
+// PhaseDone.
+func pollProgress(t *testing.T, p *Progress) (stop func()) {
+	quit, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		var last int64
+		lastPhase := p.Snapshot().Phase
+		for {
+			sn := p.Snapshot()
+			if (lastPhase == PhaseDone || lastPhase == PhaseFailed) && sn.Phase != lastPhase {
+				last = 0 // a new run on the same Progress
+			}
+			lastPhase = sn.Phase
+			if sn.Done < last || sn.Done > sn.Total && sn.Total > 0 || sn.Done == sn.Total && sn.Total > 0 && sn.Phase != PhaseDone {
+				t.Errorf("progress %+v after Done %d", sn, last)
+				return
+			}
+			last = sn.Done
+			select {
+			case <-quit:
+				return
+			default:
+				runtime.Gosched()
+			}
+		}
+	}()
+	return func() { close(quit); <-done }
+}
+
+// TestPlainMismatch requires AnalyzeStream to fail when the plain text
+// rapidgzip decodes differs from a chunk's own parse at the same length.
+func TestPlainMismatch(t *testing.T) {
+	text := testText(t, 600<<10)
+	comp := flateAt(t, text, 6)
+	defer func() { testDecodeHook = func([]byte, int64) {} }()
+	const at = 300 << 10 // inside the second 256 KiB chunk
+	testDecodeHook = func(b []byte, off int64) {
+		if i := at - off; i >= 0 && i+1 < int64(len(b)) {
+			b[i], b[i+1] = b[i+1], b[i]
+		}
+	}
+	if text[at] == text[at+1] {
+		t.Fatal("pick bytes that differ")
+	}
+	pr := new(Progress)
+	_, err := AnalyzeStream(context.Background(), bytes.NewReader(comp), int64(len(comp)), io.Discard, io.Discard,
+		&Options{ChunkSize: 256 << 10, Progress: pr})
+	if !errors.Is(err, ErrPlainMismatch) {
+		t.Fatalf("got %v, want ErrPlainMismatch", err)
+	}
+	if sn := pr.Snapshot(); sn.Phase != PhaseFailed || sn.Done >= sn.Total {
+		t.Fatalf("progress %+v", sn)
 	}
 }
 
@@ -490,10 +574,14 @@ func TestStreamLimits(t *testing.T) {
 	ctx := context.Background()
 	text := testText(t, 600<<10)
 	comp := flateAt(t, text, 6) // compress/flate: poorly predicted
+	cost := new(Progress)
 	_, err := AnalyzeStream(ctx, bytes.NewReader(comp), int64(len(comp)), io.Discard, io.Discard,
-		&Options{ChunkSize: 16 << 10, MaxSide: 0.001, MaxSideAfter: 1})
+		&Options{ChunkSize: 16 << 10, MaxSide: 0.001, MaxSideAfter: 1, Progress: cost})
 	if !errors.Is(err, ErrTooCostly) {
 		t.Errorf("MaxSide: %v", err)
+	}
+	if sn := cost.Snapshot(); sn.Phase != PhaseFailed || sn.Done >= sn.Total {
+		t.Errorf("MaxSide: progress %+v", sn)
 	}
 	_, err = AnalyzeStream(ctx, bytes.NewReader(comp), int64(len(comp)), io.Discard, io.Discard,
 		&Options{ChunkSize: 16 << 10, MaxChunk: 1000})
@@ -501,9 +589,18 @@ func TestStreamLimits(t *testing.T) {
 		t.Errorf("MaxChunk: %v", err)
 	}
 	cctx, cancel := context.WithCancel(ctx)
-	cancel()
-	if _, err := AnalyzeStream(cctx, bytes.NewReader(comp), int64(len(comp)), io.Discard, io.Discard, nil); !errors.Is(err, context.Canceled) {
+	pr := new(Progress)
+	go func() {
+		for pr.Snapshot().ChunksDone == 0 {
+			runtime.Gosched()
+		}
+		cancel()
+	}()
+	if _, err := AnalyzeStream(cctx, bytes.NewReader(comp), int64(len(comp)), io.Discard, io.Discard, &Options{ChunkSize: 16 << 10, Progress: pr, Workers: 2}); !errors.Is(err, context.Canceled) {
 		t.Errorf("canceled: %v", err)
+	}
+	if sn := pr.Snapshot(); sn.Phase != PhaseFailed || sn.Done >= sn.Total {
+		t.Errorf("canceled: progress %+v", sn)
 	}
 }
 
@@ -514,7 +611,7 @@ func leadAt(t *testing.T, side []byte) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return len(side) - len(rest) - 6
+	return len(side) - len(rest) - 10
 }
 
 // TestEstimate requires Estimate's forecast to be near what a whole-stream

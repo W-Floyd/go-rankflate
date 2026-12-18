@@ -5,10 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"runtime"
 	"sync"
-	"time"
 
 	gzip "github.com/W-Floyd/go-rapidgzip"
 )
@@ -36,9 +36,8 @@ type Options struct {
 	// MaxChunk, if positive, fails with ErrChunkTooLarge on a chunk of more
 	// plain text than this: one block larger than ChunkSize makes one.
 	MaxChunk int
-	// Progress, if set, is called with the stream's bytes consumed, in
-	// order, at most once a second, and once at the end.
-	Progress func(consumed int64)
+	// Progress, if set, is kept up to date for the caller to poll.
+	Progress *Progress
 	// Adapt chooses parameters chunk by chunk. By default (0) a chunk
 	// keeps the stream's unless they code it badly, at over 1% of its
 	// bytes and over 4× what Detect's sample cost: then it is fitted afresh
@@ -60,6 +59,11 @@ var ErrTooCostly = errors.New("rankflate: side information too costly")
 // ErrChunkTooLarge is a chunk past Options.MaxChunk.
 var ErrChunkTooLarge = errors.New("rankflate: chunk too large")
 
+// ErrPlainMismatch is a chunk whose plain text, as AnalyzeStream wrote it
+// from rapidgzip's decode, differs from what its own parse of the chunk
+// gives.
+var ErrPlainMismatch = errors.New("rankflate: decoders disagree on the plain text")
+
 func (o *Options) get() Options {
 	var v Options
 	if o != nil {
@@ -77,6 +81,9 @@ func (o *Options) get() Options {
 	if v.MaxSideAfter <= 0 {
 		v.MaxSideAfter = 4 << 20
 	}
+	if v.Progress == nil {
+		v.Progress = new(Progress)
+	}
 	return v
 }
 
@@ -92,7 +99,8 @@ type Result struct {
 
 type anaJob struct {
 	start, end int64 // bits; end < 0: up to the final block
-	plain      int64 // the plain text rapidgzip gave the chunk
+	plain      int64  // the plain text rapidgzip gave the chunk
+	plainCRC   uint32 // its CRC-32C
 	window     []byte
 	side       []byte
 	stored     int64
@@ -118,10 +126,24 @@ type anaJob struct {
 // makes its chunk as large; MaxChunk bounds that.
 func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side io.Writer, o *Options) (*Result, error) {
 	opt := o.get()
+	opt.Progress.start(PhaseDetecting, size)
+	res, err := analyzeStream(ctx, r, size, plain, side, &opt)
+	var end int64
+	if err == nil {
+		end = res.Index.End
+	}
+	opt.Progress.finish(err, end)
+	return res, err
+}
+
+func analyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side io.Writer, o *Options) (*Result, error) {
+	opt := *o
+	pr := opt.Progress
 	ps, base, err := streamParams(r, size, &opt)
 	if err != nil {
 		return nil, err
 	}
+	pr.setPhase(PhaseAnalyzing)
 	p := ps[0]
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -141,12 +163,16 @@ func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 		wg.Go(func() {
 			for j := range jobs {
 				if ctx.Err() == nil {
+					pr.busy.Add(1)
 					j.err = analyzeJob(ps, base, r, size, j, &opt)
+					pr.busy.Add(-1)
 				} else {
 					j.err = context.Cause(ctx)
 				}
 				j.window = nil
 				<-work
+				pr.inFlight.Add(-1)
+				pr.waiting.Add(1)
 				close(j.done)
 			}
 		})
@@ -157,11 +183,11 @@ func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 	go func() {
 		defer close(collected)
 		x := &res.Index
-		last := time.Now()
 		failed := false
 		for j := range order {
 			<-j.done
 			<-reorder
+			pr.waiting.Add(-1)
 			if failed {
 				continue
 			}
@@ -183,9 +209,11 @@ func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 				failed = true
 				continue
 			}
-			if opt.Progress != nil && time.Since(last) >= time.Second {
-				opt.Progress(x.End)
-				last = time.Now()
+			pr.chunksDone.Add(1)
+			pr.side.Add(int64(len(j.side)))
+			pr.stored.Add(j.stored)
+			if j.end >= 0 { // the last chunk's end is Done's only at finish
+				pr.advance(x.End)
 			}
 		}
 	}()
@@ -198,6 +226,7 @@ func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 				return false
 			}
 		}
+		pr.inFlight.Add(1)
 		order <- j
 		jobs <- j
 		return true
@@ -211,9 +240,6 @@ func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 	}
 	if perr != nil {
 		return nil, perr
-	}
-	if opt.Progress != nil {
-		opt.Progress(res.Index.End)
 	}
 	return res, nil
 }
@@ -284,8 +310,11 @@ func analyzeJob(ps []Params, base float64, r io.ReaderAt, size int64, j *anaJob,
 	if err != nil {
 		return err
 	}
-	if pl := int64(len(pc.buf) - pc.window); pl != j.plain {
-		return fmt.Errorf("rankflate: chunk at bit %d parses to %d bytes, rapidgzip gave %d", j.start, pl, j.plain)
+	// The plain text stored is rapidgzip's; the side information is coded
+	// against this parse's. They must agree byte for byte.
+	if pl := pc.buf[pc.window:]; int64(len(pl)) != j.plain || crc32.Checksum(pl, castagnoli) != j.plainCRC {
+		return fmt.Errorf("%w: the chunk at bit %d parses to %d bytes, rapidgzip gave %d, or other ones",
+			ErrPlainMismatch, j.start, len(pl), j.plain)
 	}
 	for _, b := range pc.blocks {
 		if b.typ == 0 {
@@ -371,8 +400,12 @@ func encodeAdapted(ps []Params, base float64, r io.ReaderAt, pc *parsed, start i
 func splitStream(ctx context.Context, r io.ReaderAt, size int64, o *Options, plain io.Writer, emit func(*anaJob) bool) error {
 	type cp struct{ bit, u int64 }
 	var pending []cp
+	pr := o.Progress
 	rr, err := gzip.NewRawReaderAt(r, size, gzip.WithWorkers(o.Workers), gzip.WithLiveCheckpointWindows(false),
-		gzip.WithLiveCheckpoints(func(c gzip.Checkpoint) { pending = append(pending, cp{c.CompressedBit, c.Uncompressed}) }))
+		gzip.WithLiveCheckpoints(func(c gzip.Checkpoint) {
+			pending = append(pending, cp{c.CompressedBit, c.Uncompressed})
+			pr.raise(&pr.decodedCompressed, c.CompressedBit>>3)
+		}))
 	if err != nil {
 		return err
 	}
@@ -384,6 +417,17 @@ func splitStream(ctx context.Context, r io.ReaderAt, size int64, o *Options, pla
 	var tailStart, read int64
 	var cut cp
 	var window []byte
+	// crc covers the plain text from cut.u to crcPos.
+	var crc uint32
+	var crcPos int64
+	crcTo := func(to int64) error {
+		if to < crcPos || crcPos < tailStart {
+			return fmt.Errorf("rankflate: block boundary at %d of plain text behind %d", to, crcPos)
+		}
+		crc = crc32.Update(crc, castagnoli, tail[crcPos-tailStart:to-tailStart])
+		crcPos = to
+		return nil
+	}
 	tooLarge := func(n int64) error {
 		if o.MaxChunk > 0 && n > int64(o.MaxChunk) {
 			return fmt.Errorf("%w: %d bytes of plain text at bit %d", ErrChunkTooLarge, n, cut.bit)
@@ -396,11 +440,13 @@ func splitStream(ctx context.Context, r io.ReaderAt, size int64, o *Options, pla
 		}
 		k, rerr := rr.Read(buf)
 		if k > 0 {
+			testDecodeHook(buf[:k], read)
 			if _, err := plain.Write(buf[:k]); err != nil {
 				return err
 			}
 			tail = append(tail, buf[:k]...)
 			read += int64(k)
+			pr.decodedPlain.Store(read)
 		}
 		for _, c := range pending {
 			if c.bit == cut.bit || c.u-cut.u < int64(o.ChunkSize) {
@@ -412,14 +458,22 @@ func splitStream(ctx context.Context, r io.ReaderAt, size int64, o *Options, pla
 			if max(0, c.u-windowSize) < tailStart || c.u > read {
 				return fmt.Errorf("rankflate: block boundary at %d of plain text outside %d-%d", c.u, tailStart, read)
 			}
-			if !emit(&anaJob{start: cut.bit, end: c.bit, plain: c.u - cut.u, window: window, done: make(chan struct{})}) {
+			if err := crcTo(c.u); err != nil {
+				return err
+			}
+			if !emit(&anaJob{start: cut.bit, end: c.bit, plain: c.u - cut.u, plainCRC: crc, window: window, done: make(chan struct{})}) {
 				return nil
 			}
-			window, cut = bytes.Clone(tail[max(0, c.u-windowSize)-tailStart:c.u-tailStart]), c
+			window, cut, crc = bytes.Clone(tail[max(0, c.u-windowSize)-tailStart:c.u-tailStart]), c, 0
 		}
 		pending = pending[:0]
-		// Keep the windows of boundaries still to be reported: rapidgzip
-		// reports one at most a read late.
+		// Keep the windows of boundaries still to be reported, and the text
+		// not yet in crc: rapidgzip reports a boundary at most a read late.
+		if to := read - 2*readSize; to > crcPos {
+			if err := crcTo(to); err != nil {
+				return err
+			}
+		}
 		if keep := windowSize + 2*readSize; len(tail) > 2*keep {
 			drop := len(tail) - keep
 			tail = append(tail[:0], tail[drop:]...)
@@ -435,9 +489,16 @@ func splitStream(ctx context.Context, r io.ReaderAt, size int64, o *Options, pla
 	if err := tooLarge(read - cut.u); err != nil {
 		return err
 	}
-	emit(&anaJob{start: cut.bit, end: -1, plain: read - cut.u, window: window, done: make(chan struct{})})
+	if err := crcTo(read); err != nil {
+		return err
+	}
+	emit(&anaJob{start: cut.bit, end: -1, plain: read - cut.u, plainCRC: crc, window: window, done: make(chan struct{})})
 	return nil
 }
+
+// testDecodeHook lets tests corrupt rapidgzip's output, at plain text
+// offset off.
+var testDecodeHook = func(b []byte, off int64) {}
 
 type rebJob struct {
 	k             int
@@ -472,6 +533,16 @@ func RebuildChunks(ctx context.Context, x *Index, from, to int, window []byte, p
 	if int64(len(window)) < need {
 		return fmt.Errorf("rankflate: window of %d bytes, chunk %d needs %d", len(window), from, need)
 	}
+	_, _, end := x.span(to - 1)
+	total := end - x.Chunks[from].Byte
+	opt.Progress.start(PhaseRebuilding, total)
+	err := rebuildChunks(ctx, x, from, to, window[int64(len(window))-need:], plain, side, w, &opt)
+	opt.Progress.finish(err, total)
+	return err
+}
+
+func rebuildChunks(ctx context.Context, x *Index, from, to int, window []byte, plain, side io.Reader, w io.Writer, o *Options) error {
+	opt, pr := *o, o.Progress
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	n := opt.Workers
@@ -485,8 +556,12 @@ func RebuildChunks(ctx context.Context, x *Index, from, to int, window []byte, p
 				if ctx.Err() != nil {
 					j.err = context.Cause(ctx)
 				} else {
+					pr.busy.Add(1)
 					j.err = rebuildJob(j, opt.Params)
+					pr.busy.Add(-1)
 				}
+				pr.inFlight.Add(-1)
+				pr.waiting.Add(1)
 				close(j.done)
 			}
 		})
@@ -495,9 +570,11 @@ func RebuildChunks(ctx context.Context, x *Index, from, to int, window []byte, p
 	go func() {
 		defer close(collected)
 		failed := false
+		var written int64
 		for j := range order {
 			<-j.done
 			<-slots
+			pr.waiting.Add(-1)
 			if failed {
 				continue
 			}
@@ -507,13 +584,17 @@ func RebuildChunks(ctx context.Context, x *Index, from, to int, window []byte, p
 			if j.err != nil {
 				cancel(j.err)
 				failed = true
+				continue
 			}
+			written += int64(j.out.Len())
+			pr.chunksDone.Add(1)
+			pr.advance(written)
 			j.out = bytes.Buffer{}
 		}
 	}()
 
 	perr := func() error {
-		win := bytes.Clone(window[int64(len(window))-need:])
+		win := bytes.Clone(window)
 		for k := from; k < to; k++ {
 			pn, sn, end := x.span(k)
 			j := &rebJob{k: k, window: win, want: end - x.Chunks[k].Byte, done: make(chan struct{})}
@@ -521,14 +602,17 @@ func RebuildChunks(ctx context.Context, x *Index, from, to int, window []byte, p
 			if _, err := io.ReadFull(plain, j.plain); err != nil {
 				return fmt.Errorf("rankflate: plain text of chunk %d: %w", k, err)
 			}
+			pr.plainRead.Add(pn)
 			if _, err := io.ReadFull(side, j.side); err != nil {
 				return fmt.Errorf("rankflate: side information of chunk %d: %w", k, err)
 			}
+			pr.sideRead.Add(sn)
 			select {
 			case slots <- struct{}{}:
 			case <-ctx.Done():
 				return nil
 			}
+			pr.inFlight.Add(1)
 			order <- j
 			jobs <- j
 			next := append(bytes.Clone(win), j.plain...)

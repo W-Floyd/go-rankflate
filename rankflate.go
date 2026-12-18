@@ -37,6 +37,7 @@ var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 //	byte    those bits, which the chunk before wrote: the chunk completes the
 //	        byte and owns it
 //	uint32  CRC-32C of the bytes the chunk owns, LE
+//	uint32  CRC-32C of the chunk's plain text, LE
 //	...     range-coded blocks
 //
 // A chunk owns the stream's bytes from the one holding its first bit up to,
@@ -47,7 +48,7 @@ var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 type header struct {
 	p              Params
 	lead, leadBits uint8
-	crc            uint32
+	crc, plainCRC  uint32
 }
 
 func appendHeader(dst []byte, h header) []byte {
@@ -57,7 +58,8 @@ func appendHeader(dst []byte, h header) []byte {
 		dst = binary.AppendUvarint(dst, uint64(v))
 	}
 	dst = append(dst, h.leadBits, h.lead)
-	return binary.LittleEndian.AppendUint32(dst, h.crc)
+	dst = binary.LittleEndian.AppendUint32(dst, h.crc)
+	return binary.LittleEndian.AppendUint32(dst, h.plainCRC)
 }
 
 func parseHeader(side []byte) (h header, rest []byte, err error) {
@@ -77,11 +79,12 @@ func parseHeader(side []byte) (h header, rest []byte, err error) {
 		vals[i], side = int(v), side[n:]
 	}
 	h.p = Params{vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], vals[6], vals[7], vals[8], vals[9]}
-	if len(side) < 6 || side[0] > 7 || side[1]>>side[0] != 0 {
+	if len(side) < 10 || side[0] > 7 || side[1]>>side[0] != 0 {
 		return h, nil, errSide
 	}
-	h.leadBits, h.lead, h.crc = side[0], side[1], binary.LittleEndian.Uint32(side[2:])
-	return h, side[6:], nil
+	h.leadBits, h.lead = side[0], side[1]
+	h.crc, h.plainCRC = binary.LittleEndian.Uint32(side[2:]), binary.LittleEndian.Uint32(side[6:])
+	return h, side[10:], nil
 }
 
 var errStop = errors.New("stop")
