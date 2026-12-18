@@ -1,2 +1,4 @@
 *.test
 /benchmarks/.corpus/
+/go.work
+/go.work.sum

@@ -192,6 +192,19 @@ func roundTrip(t testing.TB, p Params, comp, want []byte, cuts []int64) int {
 		if err := Rebuild(p, side, pb.Bytes(), window, &rb); err != nil {
 			t.Fatalf("rebuild %d-%d: %v", start, stop, err)
 		}
+		// Verify's checks: the parse written back is the rebuild, and the
+		// hop counts decode back without changing the side information.
+		pc, err := parseChunk(bytes.NewReader(comp), int64(len(comp)), start, stop, window, -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lb := uint8(start & 7)
+		if em, err := emitParsed(pc, comp[start>>3]&(1<<lb-1), lb, rb.Len()); err != nil || !bytes.Equal(em, rb.Bytes()) {
+			t.Fatalf("chunk %d-%d: written back from the parse: %v", start, stop, err)
+		}
+		if again, err := encodeChunk(p, bytes.NewReader(comp), pc, start, nil, true); err != nil || !bytes.Equal(again, side) {
+			t.Fatalf("chunk %d-%d: checked encoding: %v", start, stop, err)
+		}
 		if k+2 < len(cuts) && int64(len(out)+rb.Len()) != stop>>3 {
 			t.Fatalf("chunk %d-%d: owns up to byte %d, want %d", start, stop, len(out)+rb.Len(), stop>>3)
 		}
@@ -407,7 +420,7 @@ func checkStream(t *testing.T, s testStream, r *rand.Rand) {
 			var refIdx []byte
 			for _, workers := range []int{1, 16} {
 				pr := new(Progress)
-				o := &Options{Workers: workers, ChunkSize: cs, Verify: workers == 16, Progress: pr}
+				o := &Options{Workers: workers, ChunkSize: cs, Verify: true, VerifySample: 1 + workers/8, Progress: pr}
 				var plain, side, out bytes.Buffer
 				stop := pollProgress(t, pr)
 				res, err := AnalyzeStream(ctx, bytes.NewReader(src), int64(len(src)), &plain, &side, o)
@@ -513,28 +526,53 @@ func pollProgress(t *testing.T, p *Progress) (stop func()) {
 }
 
 // TestPlainMismatch requires AnalyzeStream to fail when the plain text
-// rapidgzip decodes differs from a chunk's own parse at the same length.
-func TestPlainMismatch(t *testing.T) {
+// TestAnalysisChecks requires analysis to fail, and progress to end
+// failed, on plain text from rapidgzip other than the parse's, and with
+// Verify, on a parse that does not write back to the stream's bytes.
+func TestAnalysisChecks(t *testing.T) {
 	text := testText(t, 600<<10)
 	comp := flateAt(t, text, 6)
-	defer func() { testDecodeHook = func([]byte, int64) {} }()
+	defer func() {
+		testDecodeHook = func([]byte, int64) {}
+		testParseHook = func(int, *parsed) {}
+	}()
 	const at = 300 << 10 // inside the second 256 KiB chunk
-	testDecodeHook = func(b []byte, off int64) {
-		if i := at - off; i >= 0 && i+1 < int64(len(b)) {
-			b[i], b[i+1] = b[i+1], b[i]
-		}
-	}
 	if text[at] == text[at+1] {
 		t.Fatal("pick bytes that differ")
 	}
-	pr := new(Progress)
-	_, err := AnalyzeStream(context.Background(), bytes.NewReader(comp), int64(len(comp)), io.Discard, io.Discard,
-		&Options{ChunkSize: 256 << 10, Progress: pr})
-	if !errors.Is(err, ErrPlainMismatch) {
-		t.Fatalf("got %v, want ErrPlainMismatch", err)
-	}
-	if sn := pr.Snapshot(); sn.Phase != PhaseFailed || sn.Done >= sn.Total {
-		t.Fatalf("progress %+v", sn)
+	for _, c := range []struct {
+		name   string
+		decode func(b []byte, off int64)
+		parse  func(k int, pc *parsed)
+		want   error
+	}{
+		{name: "plain", want: ErrPlainMismatch, decode: func(b []byte, off int64) {
+			if i := at - off; i >= 0 && i+1 < int64(len(b)) {
+				b[i], b[i+1] = b[i+1], b[i]
+			}
+		}},
+		{name: "header", want: ErrVerify, parse: func(k int, pc *parsed) {
+			if k == 1 {
+				pc.blocks[0].header[0] ^= 1 << 5 // HLIT
+			}
+		}},
+	} {
+		testDecodeHook, testParseHook = func([]byte, int64) {}, func(int, *parsed) {}
+		if c.decode != nil {
+			testDecodeHook = c.decode
+		}
+		if c.parse != nil {
+			testParseHook = c.parse
+		}
+		pr := new(Progress)
+		_, err := AnalyzeStream(context.Background(), bytes.NewReader(comp), int64(len(comp)), io.Discard, io.Discard,
+			&Options{ChunkSize: 256 << 10, Progress: pr, Verify: true})
+		if !errors.Is(err, c.want) {
+			t.Fatalf("%s: got %v, want %v", c.name, err, c.want)
+		}
+		if sn := pr.Snapshot(); sn.Phase != PhaseFailed || sn.Done >= sn.Total {
+			t.Fatalf("%s: progress %+v", c.name, sn)
+		}
 	}
 }
 

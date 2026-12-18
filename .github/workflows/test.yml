@@ -1,0 +1,36 @@
+name: test
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 3 * * *"
+jobs:
+  test:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: sudo apt-get install -y pigz libdeflate-tools
+      - run: go test -count=1 -timeout 60m ./...
+  # Long fuzzing, nightly: FuzzRoundTrip covers encoder and decoder
+  # agreeing, which Verify leaves to VerifySample.
+  fuzz:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [FuzzRoundTrip, FuzzHops]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test -run XXX -fuzz '^${{ matrix.target }}$' -fuzztime 2h -fuzzminimizetime 30s .
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}-corpus
+          path: testdata/fuzz

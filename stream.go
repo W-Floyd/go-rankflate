@@ -25,9 +25,21 @@ type Options struct {
 	// Params, if set, skip Detect; MaxK bounds Detect's K (0: 4096).
 	Params *Params
 	MaxK   int
-	// Verify rebuilds each chunk on its worker and compares it with the
-	// stream's bytes.
+	// Verify checks each chunk on its worker, for a few percent more CPU.
+	// The blocks parsed are written back and must give the stream's bytes:
+	// the parse holds every bit (headers, stored LEN and padding, the bits
+	// shared with the chunks either side, the bits after the final block).
+	// And each distance coded as a hop count is decoded back. That leaves
+	// the decoder's agreement with the encoder, the rest of the model, to
+	// their being one code path, to the tests and fuzzing, and to
+	// VerifySample.
 	Verify bool
+	// VerifySample, if positive, also rebuilds chunk 0, the last chunk and
+	// every VerifySample-th chunk from their side information, as
+	// RebuildChunks would, and compares them with the stream's bytes: a
+	// chunk passing it is proven to rebuild. 1 rebuilds every chunk, about
+	// doubling analysis's CPU.
+	VerifySample int
 	// MaxSide, if positive, gives up with ErrTooCostly once the side
 	// information passes this fraction of the stream's bytes consumed,
 	// checked as chunks finish, from MaxSideAfter bytes on (0: 4 MiB).
@@ -98,6 +110,7 @@ type Result struct {
 }
 
 type anaJob struct {
+	k          int
 	start, end int64  // bits; end < 0: up to the final block
 	plain      int64  // the plain text rapidgzip gave the chunk
 	plainCRC   uint32 // its CRC-32C
@@ -218,7 +231,9 @@ func analyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 		}
 	}()
 
+	k := 0
 	perr := splitStream(ctx, r, size, &opt, plain, func(j *anaJob) bool {
+		j.k, k = k, k+1
 		for _, sem := range []chan struct{}{reorder, work} {
 			select {
 			case sem <- struct{}{}:
@@ -268,7 +283,7 @@ func streamParams(r io.ReaderAt, size int64, o *Options) ([]Params, float64, err
 	// The baseline is the start's: a sample spanning a change of encoder
 	// would raise it past the chunks the change made costly.
 	head := pc.prefix(adaptBase)
-	side, err := encode(ps[0], head, nil, true)
+	side, err := encode(ps[0], head, nil, true, false)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -306,10 +321,21 @@ func compressedBytes(pc *parsed) int64 {
 // analyzeJob parses and encodes one chunk, choosing its parameters as
 // Options.Adapt says, and verifies it if asked.
 func analyzeJob(ps []Params, base float64, r io.ReaderAt, size int64, j *anaJob, o *Options) error {
-	pc, err := parseChunk(r, size, j.start, j.end, j.window, -1)
+	src := io.ReaderAt(r)
+	if j.end >= 0 {
+		// Up to the byte holding the end bit, and a word for the bit
+		// reader's refill.
+		b := make([]byte, min(size, j.end>>3+8)-j.start>>3)
+		if _, err := r.ReadAt(b, j.start>>3); err != nil {
+			return err
+		}
+		src = &srcAt{r: r, b: b, off: j.start >> 3}
+	}
+	pc, err := parseChunk(src, size, j.start, j.end, j.window, -1)
 	if err != nil {
 		return err
 	}
+	testParseHook(j.k, pc)
 	// The plain text stored is rapidgzip's; the side information is coded
 	// against this parse's. They must agree byte for byte.
 	if pl := pc.buf[pc.window:]; int64(len(pl)) != j.plain || crc32.Checksum(pl, castagnoli) != j.plainCRC {
@@ -322,26 +348,66 @@ func analyzeJob(ps []Params, base float64, r io.ReaderAt, size int64, j *anaJob,
 		}
 	}
 	j.ownedEnd = pc.ownedEnd()
-	if j.side, j.adapted, err = encodeAdapted(ps, base, r, pc, j.start, o); err != nil {
+	if j.side, j.adapted, err = encodeAdapted(ps, base, src, pc, j.start, o); err != nil {
 		return err
 	}
-	if !o.Verify {
+	full := o.VerifySample > 0 && (j.k%o.VerifySample == 0 || j.end < 0)
+	if !o.Verify && !full {
+		return nil
+	}
+	var want []byte
+	if s, ok := src.(*srcAt); ok {
+		want = s.b[:j.ownedEnd-s.off]
+	} else {
+		want = make([]byte, j.ownedEnd-j.start>>3)
+		if _, err := src.ReadAt(want, j.start>>3); len(want) > 0 && err != nil {
+			return err
+		}
+	}
+	if o.Verify {
+		var lead [1]byte
+		if _, err := src.ReadAt(lead[:], j.start>>3); err != nil {
+			return err
+		}
+		got, err := emitParsed(pc, lead[0]&(1<<(j.start&7)-1), uint8(j.start&7), len(want))
+		if err == nil && !bytes.Equal(got, want) {
+			err = errors.New("the blocks parsed write back other bytes")
+		}
+		if err != nil {
+			return fmt.Errorf("%w: the chunk at bit %d: %w", ErrVerify, j.start, err)
+		}
+	}
+	if !full {
 		return nil
 	}
 	var got bytes.Buffer
 	if _, err := rebuild(j.side, pc.buf[pc.window:], j.window, &got); err != nil {
-		return fmt.Errorf("rankflate: verifying the chunk at bit %d: %w", j.start, err)
-	}
-	want := make([]byte, j.ownedEnd-j.start>>3)
-	if len(want) > 0 {
-		if _, err := r.ReadAt(want, j.start>>3); err != nil {
-			return err
-		}
+		return fmt.Errorf("%w: rebuilding the chunk at bit %d: %w", ErrVerify, j.start, err)
 	}
 	if !bytes.Equal(got.Bytes(), want) {
-		return fmt.Errorf("rankflate: the chunk at bit %d rebuilds different bytes", j.start)
+		return fmt.Errorf("%w: the chunk at bit %d rebuilds different bytes", ErrVerify, j.start)
 	}
 	return nil
+}
+
+// srcAt serves a chunk's source bytes from memory, read once, and the rest
+// from r. A read running past them is cut short: rapidgzip's bit reader
+// takes what it gets.
+type srcAt struct {
+	r   io.ReaderAt
+	b   []byte
+	off int64
+}
+
+func (s *srcAt) ReadAt(p []byte, off int64) (int, error) {
+	if off < s.off || off >= s.off+int64(len(s.b)) {
+		return s.r.ReadAt(p, off)
+	}
+	n := copy(p, s.b[off-s.off:])
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
 }
 
 // adaptRefit: a chunk whose side information passes this share of its
@@ -360,7 +426,7 @@ func encodeAdapted(ps []Params, base float64, r io.ReaderAt, pc *parsed, start i
 		view := pc.prefix(sample)
 		scores := make([]int, len(ps))
 		for i, q := range ps {
-			b, err := encode(q, view, nil, true)
+			b, err := encode(q, view, nil, true, false)
 			if err != nil {
 				return nil, false, err
 			}
@@ -376,7 +442,7 @@ func encodeAdapted(ps []Params, base float64, r io.ReaderAt, pc *parsed, start i
 			p = ps[best]
 		}
 	}
-	if side, err = encodeChunk(p, r, pc, start, nil); err != nil {
+	if side, err = encodeChunk(p, r, pc, start, nil, o.Verify); err != nil {
 		return nil, false, err
 	}
 	owned := float64(max(1, pc.ownedEnd()-start>>3))
@@ -387,7 +453,7 @@ func encodeAdapted(ps []Params, base float64, r io.ReaderAt, pc *parsed, start i
 	if err != nil || fresh[0] == p {
 		return side, p != ps[0], err
 	}
-	alt, err := encodeChunk(fresh[0], r, pc, start, nil)
+	alt, err := encodeChunk(fresh[0], r, pc, start, nil, o.Verify)
 	if err != nil || len(alt) >= len(side) {
 		return side, p != ps[0], err
 	}
@@ -495,6 +561,12 @@ func splitStream(ctx context.Context, r io.ReaderAt, size int64, o *Options, pla
 	emit(&anaJob{start: cut.bit, end: -1, plain: read - cut.u, plainCRC: crc, window: window, done: make(chan struct{})})
 	return nil
 }
+
+// testParseHook lets tests corrupt chunk k's parse.
+var testParseHook = func(k int, pc *parsed) {}
+
+// ErrVerify is a chunk failing Options.Verify or VerifySample.
+var ErrVerify = errors.New("rankflate: verify failed")
 
 // testDecodeHook lets tests corrupt rapidgzip's output, at plain text
 // offset off.

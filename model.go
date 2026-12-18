@@ -140,7 +140,10 @@ type model struct {
 	cHdrPred   prob
 	tb         treeBuilder
 	fitting    bool
-	hdrBuf     []byte
+	// check decodes each hop count back as the decoder will, the one step
+	// of the distance coding the two sides do differently.
+	check  bool
+	hdrBuf []byte
 }
 
 func newModel(p Params, c *coder, buf []byte, window int) *model {
@@ -397,6 +400,11 @@ func (m *model) token(act gzip.Token) (gzip.Token, error) {
 		if !eq || ad != pd {
 			h, ok := f.hops(i, l, skip, ad)
 			hop, esc = h+e, !ok
+			if ok && m.check {
+				if d, _ := f.nth(i, l, skip, h); d != ad {
+					return 0, fmt.Errorf("rankflate: distance %d at %d is hop %d, which decodes to %d", ad, i, h, d)
+				}
+			}
 		}
 	}
 	d := ad

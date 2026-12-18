@@ -108,20 +108,20 @@ func runLarge(root string, args []string) error {
 		return err
 	}
 	type row struct {
-		n                      int
-		ana, reb               time.Duration
-		anaRSS, rebRSS         int64
-		side, chunks, storedPc string
+		n, op int
+		wall  time.Duration
+		cpu   time.Duration
+		rss   int64
 	}
 	var rows []row
+	var side, chunks, storedPc string
 	for _, ws := range strings.Split(*workers, ",") {
 		n, _ := strconv.Atoi(ws)
-		r := row{n: n}
 		dir, err := os.MkdirTemp("", "rankflate-large")
 		if err != nil {
 			return err
 		}
-		for _, op := range []string{"analyze", "rebuild"} {
+		for k, op := range largeOps {
 			log.Printf("%s, %d workers", op, n)
 			cmd := exec.Command(self, "large-run", op, gz, dir, strconv.Itoa(n), strconv.FormatInt(size, 10))
 			cmd.Stderr = os.Stderr
@@ -132,15 +132,14 @@ func runLarge(root string, args []string) error {
 				os.RemoveAll(dir)
 				return fmt.Errorf("%s %d workers: %w", op, n, err)
 			}
-			rss := maxRSS(cmd.ProcessState)
-			if op == "analyze" {
-				r.ana, r.anaRSS = d, rss
+			ps := cmd.ProcessState
+			rows = append(rows, row{n: n, op: k, wall: d, cpu: ps.UserTime() + ps.SystemTime(), rss: maxRSS(ps)})
+			if op != "rebuild" {
 				f := strings.Fields(string(out))
 				if len(f) == 3 {
-					r.side, r.chunks, r.storedPc = f[0], f[1], f[2]
+					side, chunks, storedPc = f[0], f[1], f[2]
 				}
 			} else {
-				r.reb, r.rebRSS = d, rss
 				if got := strings.TrimSpace(string(out)); got != wantCRC {
 					os.RemoveAll(dir)
 					return fmt.Errorf("rebuild %d workers: CRC and size %s, the source's %s", n, got, wantCRC)
@@ -148,22 +147,22 @@ func runLarge(root string, args []string) error {
 			}
 		}
 		os.RemoveAll(dir)
-		rows = append(rows, r)
 	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "- Go: `%s`\n- Platform: `%s/%s`\n- CPU: %s\n\n", runtime.Version(), runtime.GOOS, runtime.GOARCH, cpuName())
 	fmt.Fprintf(&b, "A generated tar-like stream: %.1f GiB of plain text in 1 MiB runs, 60%% random bytes and 40%% Go source, "+
-		"`gzip -6` (Apple's, zlib) to %.2f GB. 1 MiB chunks, Verify off. Each run is its own process, timed whole "+
-		"(Detect included); MB/s are of plain text; RSS is the process's peak. Rebuild reads the plain text from the "+
-		"generator and the side information from a file, and checks the rebuilt stream's CRC against the source's.\n\n",
-		*gib, float64(st.Size())/1e9)
-	b.WriteString("| workers | analyze s | analyze MB/s | analyze peak RSS MiB | rebuild s | rebuild MB/s | rebuild peak RSS MiB | side bytes | chunks | stored % |\n")
-	b.WriteString("| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
+		"`gzip -6` (Apple's, zlib) to %.2f GB: %s chunks of 1 MiB, %s%% of the plain text stored, %s bytes of side "+
+		"information. Each run is its own process, timed whole (Detect included); MB/s are of plain text; CPU-s/GB is "+
+		"user and system time per GB of plain text; RSS is the process's peak. `analyze+verify` is Verify on (not "+
+		"VerifySample). Rebuild reads the plain text from the generator and the side information from a file, and "+
+		"checks the rebuilt stream's CRC against the source's.\n\n",
+		*gib, float64(st.Size())/1e9, chunks, storedPc, side)
+	b.WriteString("| workers | op | s | MB/s | CPU-s/GB | peak RSS MiB |\n")
+	b.WriteString("| ---: | --- | ---: | ---: | ---: | ---: |\n")
 	for _, r := range rows {
-		fmt.Fprintf(&b, "| %d | %.1f | %.0f | %d | %.1f | %.0f | %d | %s | %s | %s |\n", r.n,
-			r.ana.Seconds(), float64(size)/1e6/r.ana.Seconds(), r.anaRSS>>20,
-			r.reb.Seconds(), float64(size)/1e6/r.reb.Seconds(), r.rebRSS>>20, r.side, r.chunks, r.storedPc)
+		fmt.Fprintf(&b, "| %d | %s | %.1f | %.0f | %.2f | %d |\n", r.n, largeOps[r.op],
+			r.wall.Seconds(), float64(size)/1e6/r.wall.Seconds(), r.cpu.Seconds()/(float64(size)/1e9), r.rss>>20)
 	}
 	return writeSection(*fl.out, "LARGE", "large", b.String())
 }
@@ -178,6 +177,8 @@ func maxRSS(ps *os.ProcessState) int64 {
 	}
 	return ru.Maxrss << 10 // KiB
 }
+
+var largeOps = []string{"analyze", "analyze+verify", "rebuild"}
 
 // largeRun is the subprocess: large-run analyze|rebuild GZ DIR WORKERS SIZE.
 func largeRun(args []string) error {
@@ -205,7 +206,8 @@ func largeRun(args []string) error {
 	}
 	o := &rankflate.Options{Workers: workers}
 	switch op {
-	case "analyze":
+	case "analyze", "analyze+verify":
+		o.Verify = op == "analyze+verify"
 		side, err := os.Create(filepath.Join(dir, "side"))
 		if err != nil {
 			return err

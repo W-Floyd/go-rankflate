@@ -41,12 +41,13 @@ func analyze(p Params, r io.ReaderAt, size, startBit, endBit int64, window []byt
 	if err != nil {
 		return nil, nil, err
 	}
-	side, err := encodeChunk(p, r, pc, startBit, st)
+	side, err := encodeChunk(p, r, pc, startBit, st, false)
 	return side, pc, err
 }
 
-// encodeChunk codes a parsed chunk starting at start.
-func encodeChunk(p Params, r io.ReaderAt, pc *parsed, start int64, st *Stats) ([]byte, error) {
+// encodeChunk codes a parsed chunk starting at start; check decodes every
+// distance coded as a hop count back.
+func encodeChunk(p Params, r io.ReaderAt, pc *parsed, start int64, st *Stats, check bool) ([]byte, error) {
 	h := header{p: p, leadBits: uint8(start & 7)}
 	if h.leadBits > 0 {
 		var b [1]byte
@@ -60,7 +61,7 @@ func encodeChunk(p Params, r io.ReaderAt, pc *parsed, start int64, st *Stats) ([
 		return nil, err
 	}
 	h.plainCRC = crc32.Checksum(pc.buf[pc.window:], castagnoli)
-	payload, err := encode(p, pc, st, false)
+	payload, err := encode(p, pc, st, false, check)
 	if err != nil {
 		return nil, err
 	}
@@ -152,8 +153,7 @@ func rebuild(side, plain, window []byte, w io.Writer) (Params, error) {
 		return nil
 	}
 	var b blk
-	var gb gzip.Block
-	var hdr3 [1]byte
+	var hdr [1]byte
 	toks := make([]gzip.Token, 0, 1<<14)
 	final := false
 	for range nb {
@@ -171,20 +171,7 @@ func rebuild(side, plain, window []byte, w io.Writer) (Params, error) {
 		}
 		toks = b.tokens
 		final = b.final
-		hb := byte(b2i(b.final)) | b.typ<<1
-		hdr3[0] = hb
-		gb = gzip.Block{Final: b.final, Type: b.typ, Header: hdr3[:], HeaderBits: 3}
-		switch b.typ {
-		case 0:
-			gb.Pad, gb.PadBits, gb.Len = b.pad, uint8(-(n+3))&7, b.len
-		case 2:
-			b.header[0] = b.header[0]&^7 | hb
-			gb.Header, gb.HeaderBits = b.header, b.headerBits
-		}
-		if b.typ != 0 {
-			gb.Tokens = append(b.tokens, gzip.EndOfBlock)
-		}
-		if err := gzip.EmitBlock(bw, &gb, buf[start:m.pos]); err != nil {
+		if err := emitBlk(bw, &b, buf[start:m.pos], &hdr); err != nil {
 			return p, errSide
 		}
 		if err := flush(false); err != nil {
@@ -208,6 +195,67 @@ func rebuild(side, plain, window []byte, w io.Writer) (Params, error) {
 		return p, errChecksum
 	}
 	return p, nil
+}
+
+// emitBlk writes block b, whose plain text is plain. hdr holds the 3
+// header bits of a block that has no header of its own: b's, written in
+// place, would alias.
+func emitBlk(bw *gzip.BitWriter, b *blk, plain []byte, hdr *[1]byte) error {
+	_, n := bw.Pending()
+	hb := byte(b2i(b.final)) | b.typ<<1
+	hdr[0] = hb
+	gb := gzip.Block{Final: b.final, Type: b.typ, Header: hdr[:], HeaderBits: 3}
+	switch b.typ {
+	case 0:
+		gb.Pad, gb.PadBits, gb.Len = b.pad, uint8(-(n+3))&7, b.len
+	case 2:
+		b.header[0] = b.header[0]&^7 | hb
+		gb.Header, gb.HeaderBits = b.header, b.headerBits
+	}
+	if b.typ != 0 {
+		gb.Tokens = append(b.tokens, gzip.EndOfBlock)
+	}
+	return gzip.EmitBlock(bw, &gb, plain)
+}
+
+// emitParsed writes a parsed chunk's blocks back: the bytes it owns, about
+// size, given its lead bits.
+func emitParsed(pc *parsed, lead, leadBits uint8, size int) ([]byte, error) {
+	bw := gzip.NewBitWriter(make([]byte, 0, size+8), lead, uint(leadBits))
+	var hdr [1]byte
+	pos := pc.window
+	for k := range pc.blocks {
+		b := &pc.blocks[k]
+		n := int(b.len)
+		if b.typ != 0 {
+			n = 0
+			for _, t := range b.tokens {
+				if l, _ := t.Match(); t.IsMatch() {
+					n += l
+				} else {
+					n++
+				}
+			}
+		}
+		if pos+n > len(pc.buf) {
+			return nil, fmt.Errorf("rankflate: block %d overruns the plain text", k)
+		}
+		if err := emitBlk(bw, b, pc.buf[pos:pos+n], &hdr); err != nil {
+			return nil, err
+		}
+		pos += n
+	}
+	if pos != len(pc.buf) {
+		return nil, fmt.Errorf("rankflate: blocks hold %d bytes of plain text, not %d", pos-pc.window, len(pc.buf)-pc.window)
+	}
+	if n := len(pc.blocks); n > 0 && pc.blocks[n-1].final && pc.tbits > 0 {
+		bw.WriteBits(uint64(pc.trailing), uint(pc.tbits))
+	}
+	out := bw.Bytes()
+	if _, n := bw.Pending(); n > 0 {
+		out = out[:len(out)-1]
+	}
+	return out, nil
 }
 
 var errChecksum = errors.New("rankflate: rebuilt bits fail the checksum")

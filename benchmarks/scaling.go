@@ -27,6 +27,7 @@ func runScaling(root string, args []string) error {
 	type key struct{ stream, op string }
 	var keys []key
 	mbs := map[key]map[int]float64{}
+	cpu := map[key]map[int]string{}
 	chunks := map[key]string{}
 	var workers []int
 	seen := map[int]bool{}
@@ -44,10 +45,10 @@ func runScaling(root string, args []string) error {
 		v, _ := strconv.ParseFloat(vals["MB/s"], 64)
 		k := key{f[0], f[1]}
 		if mbs[k] == nil {
-			mbs[k] = map[int]float64{}
+			mbs[k], cpu[k] = map[int]float64{}, map[int]string{}
 			keys = append(keys, k)
 		}
-		mbs[k][n], chunks[k] = v, vals["chunks"]
+		mbs[k][n], chunks[k], cpu[k][n] = v, vals["chunks"], vals["cpu-s/GB"]
 		if !seen[n] {
 			seen[n] = true
 			workers = append(workers, n)
@@ -62,12 +63,15 @@ func runScaling(root string, args []string) error {
 	b.WriteString("Each stream is cut at block boundaries into chunks of about 256 KiB of plain text, each analyzed\n" +
 		"(or rebuilt) on its own with the 32 KiB before it, by a pool of workers. MB/s are of plain text,\n" +
 		"all workers together; ×N is the speedup over one worker. On a CPU with efficiency cores the last\n" +
-		"rows run partly on them.\n\n")
+		"rows run partly on them. CPU-s/GB is the process's user and system time per GB of plain text.\n" +
+		"`analyze+verify` is Verify on; `analyze+verifyfull` adds VerifySample 1, every chunk rebuilt.\n\n")
+	last := workers[len(workers)-1]
 	b.WriteString("| stream | op | chunks |")
 	for _, n := range workers {
 		fmt.Fprintf(&b, " %d |", n)
 	}
-	b.WriteString("\n| --- | --- | ---: |" + strings.Repeat(" ---: |", len(workers)) + "\n")
+	fmt.Fprintf(&b, " CPU-s/GB, 1 | CPU-s/GB, %d |", last)
+	b.WriteString("\n| --- | --- | ---: |" + strings.Repeat(" ---: |", len(workers)+2) + "\n")
 	for _, k := range keys {
 		fmt.Fprintf(&b, "| %s | %s | %s |", k.stream, k.op, chunks[k])
 		one := mbs[k][workers[0]]
@@ -79,7 +83,7 @@ func runScaling(root string, args []string) error {
 				fmt.Fprintf(&b, " %.0f |", v)
 			}
 		}
-		b.WriteString("\n")
+		fmt.Fprintf(&b, " %s | %s |\n", cpu[k][workers[0]], cpu[k][last])
 	}
 	return writeSection(*fl.out, "SCALING", "scaling", b.String())
 }

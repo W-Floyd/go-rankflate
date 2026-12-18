@@ -143,11 +143,11 @@ func parseChunk(r io.ReaderAt, size, startBit, endBit int64, window []byte, limi
 }
 
 // encode codes a parsed chunk's blocks; fitting skips the headers, which
-// cost the same whatever the parameters.
-func encode(p Params, pc *parsed, st *Stats, fitting bool) ([]byte, error) {
+// cost the same whatever the parameters; check is model.check.
+func encode(p Params, pc *parsed, st *Stats, fitting, check bool) ([]byte, error) {
 	c := newEncoder(nil, st)
 	m := newModel(p, c, pc.buf, pc.window)
-	m.fitting = fitting
+	m.fitting, m.check = fitting, check
 	c.cat = catBlock
 	c.gamma(m.gCount, uint32(len(pc.blocks)))
 	for k := range pc.blocks {
@@ -169,7 +169,9 @@ func blockOf(b *gzip.Block) blk {
 		nb.header, nb.headerBits = bytes.Clone(b.Header), b.HeaderBits
 	}
 	if b.Type != 0 {
-		nb.tokens = append([]gzip.Token(nil), b.Tokens[:len(b.Tokens)-1]...)
+		// Capacity for end-of-block, which emitting appends.
+		t := append([]gzip.Token(nil), b.Tokens...)
+		nb.tokens = t[:len(t)-1]
 	}
 	return nb
 }

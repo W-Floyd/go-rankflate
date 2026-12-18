@@ -118,7 +118,7 @@ func rankSized(ps []Params, pc *parsed, keep int) ([]Params, int, error) {
 	}
 	ss := make([]scored, 0, len(ps))
 	for _, p := range ps {
-		side, err := encode(p, pc, nil, true)
+		side, err := encode(p, pc, nil, true, false)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -175,7 +175,7 @@ func Estimate(r io.ReaderAt, size int64, maxK int) (Params, float64, error) {
 	if err != nil {
 		return Params{}, 0, err
 	}
-	side, err := encode(p, pc, nil, false)
+	side, err := encode(p, pc, nil, false, false)
 	if err != nil {
 		return Params{}, 0, err
 	}
