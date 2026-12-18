@@ -191,17 +191,22 @@ const (
 // i-windowSize, so no link it reads was overwritten by i's.
 func walkBest(buf []byte, prev []uint16, i, c, lo, k, bestLen, max, nice int) (int, int, int, int) {
 	dist := 0
+	ring := (*[windowSize]uint16)(prev)
+	// The 2 bytes ending at bestLen first, which reject most entries, then
+	// the first 3 in one load: entries sit below i, so c+4 <= i+3 <= len.
+	first := uint32(buf[i]) | uint32(buf[i+1])<<8 | uint32(buf[i+2])<<16
+	tail := binary.LittleEndian.Uint16(buf[i+bestLen-1:])
 	for {
-		if buf[c+bestLen] == buf[i+bestLen] && buf[c+bestLen-1] == buf[i+bestLen-1] &&
-			buf[c] == buf[i] && buf[c+1] == buf[i+1] && buf[c+2] == buf[i+2] {
+		if binary.LittleEndian.Uint16(buf[c+bestLen-1:]) == tail && binary.LittleEndian.Uint32(buf[c:])&0xffffff == first {
 			if l := 3 + matchLen(buf, c+3, i+3, max-3); l > bestLen {
 				bestLen, dist = l, i-c
 				if l >= nice {
 					return bestLen, dist, c, walkNice
 				}
+				tail = binary.LittleEndian.Uint16(buf[i+bestLen-1:])
 			}
 		}
-		d := int(prev[c&wmask])
+		d := int(ring[c&wmask])
 		if d == 0 {
 			return bestLen, dist, -1, walkEnd
 		}
