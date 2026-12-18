@@ -341,11 +341,11 @@ func (m *model) token(act gzip.Token) (gzip.Token, error) {
 		}
 		isMatch = c.bit(&m.cDecision[kind][m.prevMatch][lb], b2i(act.IsMatch()))
 	} else if !c.dec && act.IsMatch() {
-		return 0, fmt.Errorf("rankflate: match at %d with no candidate", i)
+		return 0, fmt.Errorf("%w: a match at %d where the plain text has none", ErrPlainMismatch, i)
 	}
 	if isMatch == 0 {
 		if !c.dec && act.Literal() != f.buf[i] {
-			return 0, fmt.Errorf("rankflate: literal at %d differs from the plain text", i)
+			return 0, fmt.Errorf("%w: the literal at %d", ErrPlainMismatch, i)
 		}
 		if c.stats != nil {
 			c.stats.Literals++
@@ -384,7 +384,7 @@ func (m *model) token(act gzip.Token) (gzip.Token, error) {
 		l = minMatch + int(v)
 	}
 	if l < minMatch || l > maxL {
-		return 0, errSide
+		return 0, m.mismatch(i)
 	}
 
 	// Distance.
@@ -432,7 +432,7 @@ func (m *model) token(act gzip.Token) (gzip.Token, error) {
 		}
 		d = int(v) + 1
 		if d > i || f.matchLen(i-d, i, l) != l {
-			return 0, errSide
+			return 0, m.mismatch(i)
 		}
 		if c.stats != nil {
 			c.stats.DistEscape++
@@ -459,6 +459,16 @@ func (m *model) token(act gzip.Token) (gzip.Token, error) {
 	m.pos = i + l
 	m.prevMatch = 1
 	return tok, nil
+}
+
+// mismatch is the error for a match at i the plain text contradicts: when
+// encoding, the plain text is not the tokens'; decoding, the side
+// information is bad.
+func (m *model) mismatch(i int) error {
+	if m.c.dec {
+		return errSide
+	}
+	return fmt.Errorf("%w: the match at %d", ErrPlainMismatch, i)
 }
 
 // codeHeader codes a dynamic block's header: as zlib would build it from

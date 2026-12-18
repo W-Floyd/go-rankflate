@@ -162,6 +162,22 @@ func encode(p Params, pc *parsed, st *Stats, fitting, check bool) ([]byte, error
 	return c.finish(), nil
 }
 
+// plainLen is the plain text the block holds.
+func (b *blk) plainLen() int {
+	if b.typ == 0 {
+		return int(b.len)
+	}
+	n := 0
+	for _, t := range b.tokens {
+		if l, _ := t.Match(); t.IsMatch() {
+			n += l
+		} else {
+			n++
+		}
+	}
+	return n
+}
+
 // blockOf copies what the model needs of a parsed block.
 func blockOf(b *gzip.Block) blk {
 	nb := blk{final: b.Final, typ: b.Type, pad: b.Pad, padBits: b.PadBits, len: b.Len, end: b.EndBit}

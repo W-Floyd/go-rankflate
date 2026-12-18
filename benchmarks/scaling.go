@@ -28,7 +28,6 @@ func runScaling(root string, args []string) error {
 	var keys []key
 	mbs := map[key]map[int]float64{}
 	cpu := map[key]map[int]string{}
-	chunks := map[key]string{}
 	var workers []int
 	seen := map[int]bool{}
 	sc := bufio.NewScanner(bytes.NewReader(res))
@@ -48,7 +47,7 @@ func runScaling(root string, args []string) error {
 			mbs[k], cpu[k] = map[int]float64{}, map[int]string{}
 			keys = append(keys, k)
 		}
-		mbs[k][n], chunks[k], cpu[k][n] = v, vals["chunks"], vals["cpu-s/GB"]
+		mbs[k][n], cpu[k][n] = v, vals["cpu-s/GB"]
 		if !seen[n] {
 			seen[n] = true
 			workers = append(workers, n)
@@ -66,14 +65,14 @@ func runScaling(root string, args []string) error {
 		"rows run partly on them. CPU-s/GB is the process's user and system time per GB of plain text.\n" +
 		"`analyze+verify` is Verify on; `analyze+verifyfull` adds VerifySample 1, every chunk rebuilt.\n\n")
 	last := workers[len(workers)-1]
-	b.WriteString("| stream | op | chunks |")
+	b.WriteString("| stream | op |")
 	for _, n := range workers {
 		fmt.Fprintf(&b, " %d |", n)
 	}
 	fmt.Fprintf(&b, " CPU-s/GB, 1 | CPU-s/GB, %d |", last)
-	b.WriteString("\n| --- | --- | ---: |" + strings.Repeat(" ---: |", len(workers)+2) + "\n")
+	b.WriteString("\n| --- | --- |" + strings.Repeat(" ---: |", len(workers)+2) + "\n")
 	for _, k := range keys {
-		fmt.Fprintf(&b, "| %s | %s | %s |", k.stream, k.op, chunks[k])
+		fmt.Fprintf(&b, "| %s | %s |", k.stream, k.op)
 		one := mbs[k][workers[0]]
 		for _, n := range workers {
 			v := mbs[k][n]

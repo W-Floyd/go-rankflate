@@ -1,11 +1,11 @@
 package rankflate
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"hash/crc32"
 	"io"
 	"runtime"
 	"sync"
@@ -71,10 +71,10 @@ var ErrTooCostly = errors.New("rankflate: side information too costly")
 // ErrChunkTooLarge is a chunk past Options.MaxChunk.
 var ErrChunkTooLarge = errors.New("rankflate: chunk too large")
 
-// ErrPlainMismatch is a chunk whose plain text, as AnalyzeStream wrote it
-// from rapidgzip's decode, differs from what its own parse of the chunk
-// gives.
-var ErrPlainMismatch = errors.New("rankflate: decoders disagree on the plain text")
+// ErrPlainMismatch is a chunk whose plain text, as AnalyzeStream wrote it,
+// is not what its blocks give: a literal or match its tokens contradict,
+// or a stored block's bytes other than the stream's.
+var ErrPlainMismatch = errors.New("rankflate: plain text disagrees with the blocks")
 
 func (o *Options) get() Options {
 	var v Options
@@ -111,13 +111,12 @@ type Result struct {
 
 type anaJob struct {
 	k          int
-	start, end int64  // bits; end < 0: up to the final block
-	plain      int64  // the plain text rapidgzip gave the chunk
-	plainCRC   uint32 // its CRC-32C
-	window     []byte
+	start, end int64 // bits: the first block's start, the last's end
+	pc         *parsed
 	side       []byte
 	stored     int64
 	adapted    bool
+	plain      int64
 	ownedEnd   int64
 	err        error
 	done       chan struct{}
@@ -128,15 +127,15 @@ type anaJob struct {
 // is not read. It writes the plain text to plain and the side information
 // to side, both in order, and returns the index and what it found.
 //
-// rapidgzip decodes the plain text in parallel and reports every block
-// boundary; a chunk ends at the first boundary ChunkSize or more past its
-// start. Workers parse and encode the chunks. At most 2×Workers chunks are
-// being parsed or encoded, each costing about 6× its plain text (plain
-// text, tokens, side information), and up to 16×Workers finished ones wait
-// in order holding only their side information, so memory is about
-// 12×Workers×ChunkSize plus rapidgzip's read-ahead, whatever the stream's
-// size. One block larger than ChunkSize
-// makes its chunk as large; MaxChunk bounds that.
+// rapidgzip decodes the stream once, in parallel, handing over each block
+// with its tokens and plain text; a chunk ends at the first block boundary
+// ChunkSize or more past its start. Workers encode the chunks. At most
+// 2×Workers chunks wait for or are in encoding, each costing about 6× its
+// plain text (plain text, tokens, side information), and up to 16×Workers
+// finished ones wait in order holding only their side information, so
+// memory is about 12×Workers×ChunkSize plus rapidgzip's read-ahead, whose
+// chunks hold tokens too, whatever the stream's size. One block larger than
+// ChunkSize makes its chunk as large; MaxChunk bounds that.
 func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side io.Writer, o *Options) (*Result, error) {
 	opt := o.get()
 	opt.Progress.start(PhaseDetecting, size)
@@ -182,7 +181,7 @@ func analyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 				} else {
 					j.err = context.Cause(ctx)
 				}
-				j.window = nil
+				j.pc = nil
 				<-work
 				pr.inFlight.Add(-1)
 				pr.waiting.Add(1)
@@ -321,55 +320,35 @@ func compressedBytes(pc *parsed) int64 {
 // analyzeJob parses and encodes one chunk, choosing its parameters as
 // Options.Adapt says, and verifies it if asked.
 func analyzeJob(ps []Params, base float64, r io.ReaderAt, size int64, j *anaJob, o *Options) error {
-	src := io.ReaderAt(r)
-	if j.end >= 0 {
-		// Up to the byte holding the end bit, and a word for the bit
-		// reader's refill.
-		b := make([]byte, min(size, j.end>>3+8)-j.start>>3)
-		if _, err := r.ReadAt(b, j.start>>3); err != nil {
-			return err
-		}
-		src = &srcAt{r: r, b: b, off: j.start >> 3}
-	}
-	pc, err := parseChunk(src, size, j.start, j.end, j.window, -1)
-	if err != nil {
+	pc := j.pc
+	// Up to the byte holding the end bit, and a word to spare.
+	b := make([]byte, min(size, j.end>>3+8)-j.start>>3)
+	if _, err := r.ReadAt(b, j.start>>3); err != nil && (err != io.EOF || len(b) == 0) {
 		return err
 	}
-	testParseHook(j.k, pc)
-	// The plain text stored is rapidgzip's; the side information is coded
-	// against this parse's. They must agree byte for byte.
-	if pl := pc.buf[pc.window:]; int64(len(pl)) != j.plain || crc32.Checksum(pl, castagnoli) != j.plainCRC {
-		return fmt.Errorf("%w: the chunk at bit %d parses to %d bytes, rapidgzip gave %d, or other ones",
-			ErrPlainMismatch, j.start, len(pl), j.plain)
-	}
-	for _, b := range pc.blocks {
-		if b.typ == 0 {
-			j.stored += int64(b.len)
+	src := &srcAt{r: r, b: b, off: j.start >> 3}
+	if last := pc.blocks[len(pc.blocks)-1]; last.final {
+		if pc.tbits = uint8(-j.end & 7); pc.tbits > 0 {
+			pc.trailing = b[j.end>>3-src.off] >> (j.end & 7)
 		}
 	}
+	testParseHook(j.k, pc)
+	if err := checkStored(pc, src, j.start); err != nil {
+		return err
+	}
+	j.plain = int64(len(pc.buf) - pc.window)
 	j.ownedEnd = pc.ownedEnd()
+	var err error
 	if j.side, j.adapted, err = encodeAdapted(ps, base, src, pc, j.start, o); err != nil {
 		return err
 	}
-	full := o.VerifySample > 0 && (j.k%o.VerifySample == 0 || j.end < 0)
+	full := o.VerifySample > 0 && (j.k%o.VerifySample == 0 || pc.blocks[len(pc.blocks)-1].final)
 	if !o.Verify && !full {
 		return nil
 	}
-	var want []byte
-	if s, ok := src.(*srcAt); ok {
-		want = s.b[:j.ownedEnd-s.off]
-	} else {
-		want = make([]byte, j.ownedEnd-j.start>>3)
-		if _, err := src.ReadAt(want, j.start>>3); len(want) > 0 && err != nil {
-			return err
-		}
-	}
+	want := b[:j.ownedEnd-src.off]
 	if o.Verify {
-		var lead [1]byte
-		if _, err := src.ReadAt(lead[:], j.start>>3); err != nil {
-			return err
-		}
-		got, err := emitParsed(pc, lead[0]&(1<<(j.start&7)-1), uint8(j.start&7), len(want))
+		got, err := emitParsed(pc, b[0]&(1<<(j.start&7)-1), uint8(j.start&7), len(want))
 		if err == nil && !bytes.Equal(got, want) {
 			err = errors.New("the blocks parsed write back other bytes")
 		}
@@ -381,7 +360,7 @@ func analyzeJob(ps []Params, base float64, r io.ReaderAt, size int64, j *anaJob,
 		return nil
 	}
 	var got bytes.Buffer
-	if _, err := rebuild(j.side, pc.buf[pc.window:], j.window, &got); err != nil {
+	if _, err := rebuild(j.side, pc.buf[pc.window:], pc.buf[:pc.window], &got); err != nil {
 		return fmt.Errorf("%w: rebuilding the chunk at bit %d: %w", ErrVerify, j.start, err)
 	}
 	if !bytes.Equal(got.Bytes(), want) {
@@ -390,9 +369,30 @@ func analyzeJob(ps []Params, base float64, r io.ReaderAt, size int64, j *anaJob,
 	return nil
 }
 
+// checkStored requires the chunk's stored blocks' plain text to be the
+// stream's bytes; the encoder checks the Huffman blocks' tokens against it.
+func checkStored(pc *parsed, src *srcAt, start int64) error {
+	pos, bit := pc.window, start
+	for _, b := range pc.blocks {
+		if b.typ != 0 {
+			pos += b.plainLen()
+			bit = b.end
+			continue
+		}
+		data := (bit+3+int64(b.padBits))>>3 + 4
+		n := int64(b.len)
+		if data < src.off || data+n > src.off+int64(len(src.b)) ||
+			!bytes.Equal(src.b[data-src.off:data-src.off+n], pc.buf[pos:pos+int(n)]) {
+			return fmt.Errorf("%w: the stored block at bit %d", ErrPlainMismatch, bit)
+		}
+		pos += int(n)
+		bit = b.end
+	}
+	return nil
+}
+
 // srcAt serves a chunk's source bytes from memory, read once, and the rest
-// from r. A read running past them is cut short: rapidgzip's bit reader
-// takes what it gets.
+// from r.
 type srcAt struct {
 	r   io.ReaderAt
 	b   []byte
@@ -460,106 +460,72 @@ func encodeAdapted(ps []Params, base float64, r io.ReaderAt, pc *parsed, start i
 	return alt, true, nil
 }
 
-// splitStream decodes the stream with rapidgzip, writing its plain text to
-// plain, and hands emit each chunk: its bits, plain text size and window.
+// splitStream decodes the stream with rapidgzip, which hands over each
+// block, tokens and all, with its plain text, in order. It writes the plain
+// text to plain and hands emit each chunk: its blocks, plain text and window.
 // emit returns false to stop.
 func splitStream(ctx context.Context, r io.ReaderAt, size int64, o *Options, plain io.Writer, emit func(*anaJob) bool) error {
-	type cp struct{ bit, u int64 }
-	var pending []cp
 	pr := o.Progress
-	rr, err := gzip.NewRawReaderAt(r, size, gzip.WithWorkers(o.Workers), gzip.WithLiveCheckpointWindows(false),
-		gzip.WithLiveCheckpoints(func(c gzip.Checkpoint) {
-			pending = append(pending, cp{c.CompressedBit, c.Uncompressed})
-			pr.raise(&pr.decodedCompressed, c.CompressedBit>>3)
-		}))
+	pw := bufio.NewWriterSize(plain, 1<<20)
+	var read int64
+	var j *anaJob
+	stopped := errors.New("stopped")
+	rr, err := gzip.NewRawReaderAt(r, size, gzip.WithWorkers(o.Workers), gzip.WithLiveBlocks(func(b *gzip.Block, pl []byte) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		testDecodeHook(pl, read)
+		if _, err := pw.Write(pl); err != nil {
+			return err
+		}
+		read += int64(len(pl))
+		pr.decodedPlain.Store(read)
+		pr.raise(&pr.decodedCompressed, b.EndBit>>3)
+		if j == nil {
+			j = &anaJob{start: b.StartBit, pc: &parsed{}, done: make(chan struct{})}
+		} else if b.StartBit != j.end {
+			return fmt.Errorf("rankflate: block at bit %d after one ending at %d", b.StartBit, j.end)
+		}
+		pc := j.pc
+		pc.blocks = append(pc.blocks, blockOf(b))
+		pc.buf = append(pc.buf, pl...)
+		j.end, pc.endBit = b.EndBit, b.EndBit
+		n := len(pc.buf) - pc.window
+		if o.MaxChunk > 0 && n > o.MaxChunk {
+			return fmt.Errorf("%w: %d bytes of plain text at bit %d", ErrChunkTooLarge, n, j.start)
+		}
+		if n < o.ChunkSize && !b.Final {
+			return nil
+		}
+		var next *anaJob
+		if !b.Final {
+			w := pc.buf[len(pc.buf)-min(len(pc.buf), windowSize):]
+			next = &anaJob{start: b.EndBit, end: b.EndBit, done: make(chan struct{}),
+				pc: &parsed{buf: append(make([]byte, 0, len(w)+o.ChunkSize+o.ChunkSize/4), w...), window: len(w)}}
+		}
+		if !emit(j) {
+			return stopped
+		}
+		j = next
+		return nil
+	}))
 	if err != nil {
 		return err
 	}
 	defer rr.Close()
-
-	const readSize = 1 << 20
-	buf := make([]byte, readSize)
-	var tail []byte // the plain text from tailStart up to read
-	var tailStart, read int64
-	var cut cp
-	var window []byte
-	// crc covers the plain text from cut.u to crcPos.
-	var crc uint32
-	var crcPos int64
-	crcTo := func(to int64) error {
-		if to < crcPos || crcPos < tailStart {
-			return fmt.Errorf("rankflate: block boundary at %d of plain text behind %d", to, crcPos)
-		}
-		crc = crc32.Update(crc, castagnoli, tail[crcPos-tailStart:to-tailStart])
-		crcPos = to
-		return nil
-	}
-	tooLarge := func(n int64) error {
-		if o.MaxChunk > 0 && n > int64(o.MaxChunk) {
-			return fmt.Errorf("%w: %d bytes of plain text at bit %d", ErrChunkTooLarge, n, cut.bit)
-		}
-		return nil
-	}
 	for {
-		if err := ctx.Err(); err != nil {
+		if _, err := rr.ReadBuffer(); err == io.EOF {
+			break
+		} else if err == stopped || errors.Is(err, stopped) {
+			return nil
+		} else if err != nil {
 			return err
 		}
-		k, rerr := rr.Read(buf)
-		if k > 0 {
-			testDecodeHook(buf[:k], read)
-			if _, err := plain.Write(buf[:k]); err != nil {
-				return err
-			}
-			tail = append(tail, buf[:k]...)
-			read += int64(k)
-			pr.decodedPlain.Store(read)
-		}
-		for _, c := range pending {
-			if c.bit == cut.bit || c.u-cut.u < int64(o.ChunkSize) {
-				continue
-			}
-			if err := tooLarge(c.u - cut.u); err != nil {
-				return err
-			}
-			if max(0, c.u-windowSize) < tailStart || c.u > read {
-				return fmt.Errorf("rankflate: block boundary at %d of plain text outside %d-%d", c.u, tailStart, read)
-			}
-			if err := crcTo(c.u); err != nil {
-				return err
-			}
-			if !emit(&anaJob{start: cut.bit, end: c.bit, plain: c.u - cut.u, plainCRC: crc, window: window, done: make(chan struct{})}) {
-				return nil
-			}
-			window, cut, crc = bytes.Clone(tail[max(0, c.u-windowSize)-tailStart:c.u-tailStart]), c, 0
-		}
-		pending = pending[:0]
-		// Keep the windows of boundaries still to be reported, and the text
-		// not yet in crc: rapidgzip reports a boundary at most a read late.
-		if to := read - 2*readSize; to > crcPos {
-			if err := crcTo(to); err != nil {
-				return err
-			}
-		}
-		if keep := windowSize + 2*readSize; len(tail) > 2*keep {
-			drop := len(tail) - keep
-			tail = append(tail[:0], tail[drop:]...)
-			tailStart += int64(drop)
-		}
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			return rerr
-		}
 	}
-	if err := tooLarge(read - cut.u); err != nil {
-		return err
+	if j != nil {
+		return fmt.Errorf("rankflate: the stream ended without a final block")
 	}
-	if err := crcTo(read); err != nil {
-		return err
-	}
-	emit(&anaJob{start: cut.bit, end: -1, plain: read - cut.u, plainCRC: crc, window: window, done: make(chan struct{})})
-	return nil
+	return pw.Flush()
 }
 
 // testParseHook lets tests corrupt chunk k's parse.
@@ -568,7 +534,7 @@ var testParseHook = func(k int, pc *parsed) {}
 // ErrVerify is a chunk failing Options.Verify or VerifySample.
 var ErrVerify = errors.New("rankflate: verify failed")
 
-// testDecodeHook lets tests corrupt rapidgzip's output, at plain text
+// testDecodeHook lets tests corrupt a block's plain text, at plain text
 // offset off.
 var testDecodeHook = func(b []byte, off int64) {}
 

@@ -226,17 +226,7 @@ func emitParsed(pc *parsed, lead, leadBits uint8, size int) ([]byte, error) {
 	pos := pc.window
 	for k := range pc.blocks {
 		b := &pc.blocks[k]
-		n := int(b.len)
-		if b.typ != 0 {
-			n = 0
-			for _, t := range b.tokens {
-				if l, _ := t.Match(); t.IsMatch() {
-					n += l
-				} else {
-					n++
-				}
-			}
-		}
+		n := b.plainLen()
 		if pos+n > len(pc.buf) {
 			return nil, fmt.Errorf("rankflate: block %d overruns the plain text", k)
 		}

@@ -8,7 +8,7 @@ preflate.
 ```go
 // Analysis: plain text and side information stream out in order.
 res, err := rankflate.AnalyzeStream(ctx, r, size, plainW, sideW, &rankflate.Options{
-	Verify:  true, // rebuild every chunk on its worker and compare
+	Verify:  true, // check every chunk on its worker, a few percent of CPU
 	MaxSide: 0.02, // give up early (ErrTooCostly) past 2% of the stream
 })
 idx := res.Index.Encode() // store apart; res.Index.End is the stream's length
@@ -23,8 +23,9 @@ err = rankflate.RebuildChunks(ctx, &x, from, to, window, plainR, sideR, w, nil)
 - **Chunks.** A chunk ends at the first block boundary `ChunkSize` (1 MiB)
   or more past its start. Cuts depend only on the stream and `ChunkSize`, so
   side information and index are byte-identical whatever `Workers` is.
-  rapidgzip decodes the plain text in parallel and reports the boundaries;
-  workers parse and encode chunks; at most 2×`Workers` are in flight.
+  rapidgzip decodes the stream once, in parallel, and hands over each
+  block's tokens with its plain text; workers encode chunks; at most
+  2×`Workers` are in flight.
 - **Bytes.** Chunk k owns the stream's bytes from its `Byte` up to the next
   chunk's; a byte two chunks share is the later chunk's, whose side
   information holds the earlier chunk's bits of it. Each chunk's side
@@ -42,8 +43,8 @@ err = rankflate.RebuildChunks(ctx, &x, from, to, window, plainR, sideR, w, nil)
   analysis as soon as it passes a bound.
 - **Progress, cancellation.** `Options.Progress` is a `*Progress` to poll
   (`Snapshot`: phase, bytes done of total, chunks, busy workers); the
-  context cancels. Each chunk's plain text is checked by CRC-32C against
-  the chunk's own parse (`ErrPlainMismatch`). `Result` reports the parameters,
+  context cancels. A chunk's plain text that its tokens or the stream's
+  stored bytes contradict fails it (`ErrPlainMismatch`). `Result` reports the parameters,
   chunk count, side bytes and the plain text in stored blocks.
 
 The chunk API underneath, for callers that place their own cuts:
@@ -87,9 +88,12 @@ Analysis and rebuild run one model, so encoder and decoder cannot disagree
 on a prediction; the fuzz target and the round-trip tests (every corpus
 stream from compress/flate, gzip, pigz, libdeflate, 7-Zip and zlib-ng, cut
 at random block boundaries, every block a chunk of its own, corrupted side
-information) back that. `Verify` still rebuilds each chunk and compares
-bytes, for callers that delete the original; BENCHMARKS.md's SCALING
-section gives its cost.
+information) back that. `Verify` checks the rest at a few percent of
+CPU: the blocks written back must give the stream's bytes, and every hop
+count must decode back to its distance (`FuzzHops` checks that step on its
+own). `VerifySample` N also rebuilds every Nth chunk, the first and the
+last in full, for callers that delete the original; BENCHMARKS.md's SCALING
+section gives the costs.
 
 ## Measurements
 
