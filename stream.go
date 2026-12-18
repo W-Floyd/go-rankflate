@@ -2,329 +2,431 @@ package rankflate
 
 import (
 	"bytes"
-	"encoding/binary"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"runtime"
 	"sync"
+	"time"
 
 	gzip "github.com/W-Floyd/go-rapidgzip"
 )
 
-// Options tune AnalyzeStream and RebuildStream; nil means the defaults.
+// Options tune AnalyzeStream and RebuildChunks; nil means the defaults.
 type Options struct {
 	// Workers analyze or rebuild chunks in parallel; 0 means GOMAXPROCS.
+	// The output does not depend on it.
 	Workers int
-	// ChunkSize is the plain text per chunk, cut at the next block
-	// boundary; 0 means 1 MiB. Each chunk costs its window's hashing and a
-	// few bytes of side information.
+	// ChunkSize: a chunk ends at the first block boundary at least this
+	// much plain text after its start; 0 means 1 MiB. The cuts depend only
+	// on the stream and ChunkSize.
 	ChunkSize int
 	// Params, if set, skip Detect; MaxK bounds Detect's K (0: 4096).
 	Params *Params
 	MaxK   int
+	// Verify rebuilds each chunk on its worker and compares it with the
+	// stream's bytes.
+	Verify bool
+	// MaxSide, if positive, gives up with ErrTooCostly once the side
+	// information passes this fraction of the stream's bytes consumed,
+	// checked as chunks finish, from MaxSideAfter bytes on (0: 4 MiB).
+	MaxSide      float64
+	MaxSideAfter int64
+	// MaxChunk, if positive, fails with ErrChunkTooLarge on a chunk of more
+	// plain text than this: one block larger than ChunkSize makes one.
+	MaxChunk int
+	// Progress, if set, is called with the stream's bytes consumed, in
+	// order, at most once a second, and once at the end.
+	Progress func(consumed int64)
 }
 
-func (o *Options) workers() int {
-	if o != nil && o.Workers > 0 {
-		return o.Workers
+// ErrTooCostly is AnalyzeStream giving up: the side information passed
+// Options.MaxSide.
+var ErrTooCostly = errors.New("rankflate: side information too costly")
+
+// ErrChunkTooLarge is a chunk past Options.MaxChunk.
+var ErrChunkTooLarge = errors.New("rankflate: chunk too large")
+
+func (o *Options) get() Options {
+	var v Options
+	if o != nil {
+		v = *o
 	}
-	return runtime.GOMAXPROCS(0)
-}
-
-func (o *Options) chunkSize() int {
-	if o != nil && o.ChunkSize > 0 {
-		return o.ChunkSize
+	if v.Workers <= 0 {
+		v.Workers = runtime.GOMAXPROCS(0)
 	}
-	return 1 << 20
+	if v.ChunkSize <= 0 {
+		v.ChunkSize = 1 << 20
+	}
+	if v.MaxK <= 0 {
+		v.MaxK = 4096
+	}
+	if v.MaxSideAfter <= 0 {
+		v.MaxSideAfter = 4 << 20
+	}
+	return v
 }
 
-// StreamVersion is the first byte of AnalyzeStream's side information.
-const StreamVersion = 1
+// Result is what AnalyzeStream found.
+type Result struct {
+	Index  Index
+	Params Params
+	// Stored is the plain text in stored blocks.
+	Stored int64
+}
 
-// Stream side information layout:
-//
-//	byte    StreamVersion
-//	uvarint chunks
-//	per chunk: uvarint plain length, uvarint side length
-//	the chunks' side information (Analyze's), in order
-
-type streamJob struct {
-	pc         *parsed
-	start, end int64
-	plainLen   int
+type anaJob struct {
+	start, end int64 // bits; end < 0: up to the final block
+	plain      int64 // the plain text rapidgzip gave the chunk
+	window     []byte
 	side       []byte
+	stored     int64
+	ownedEnd   int64
 	err        error
 	done       chan struct{}
 }
 
-// AnalyzeStream analyzes the whole raw deflate stream in r (size bytes):
-// from bit 0 to its final block and the bits after it up to the byte
-// boundary. It writes the plain text to plain, in order, and returns the
-// side information. One goroutine parses ahead, cutting chunks at block
-// boundaries; o.Workers goroutines analyze them.
-func AnalyzeStream(r io.ReaderAt, size int64, plain io.Writer, o *Options) ([]byte, error) {
-	p, err := streamParams(r, size, o)
+// AnalyzeStream analyzes the raw deflate stream in r (size bytes) from bit
+// 0 up to its final block; what follows, a gzip trailer or another member,
+// is not read. It writes the plain text to plain and the side information
+// to side, both in order, and returns the index and what it found.
+//
+// rapidgzip decodes the plain text in parallel and reports every block
+// boundary; a chunk ends at the first boundary ChunkSize or more past its
+// start. Workers parse and encode the chunks. At most 2×Workers chunks are
+// in flight, each costing about 6× its plain text (plain text, tokens, side
+// information), so memory is about 12×Workers×ChunkSize plus rapidgzip's
+// read-ahead, whatever the stream's size. One block larger than ChunkSize
+// makes its chunk as large; MaxChunk bounds that.
+func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side io.Writer, o *Options) (*Result, error) {
+	opt := o.get()
+	p, err := streamParams(r, size, &opt)
 	if err != nil {
 		return nil, err
 	}
-	n := o.workers()
-	jobs := make(chan *streamJob, n)
-	order := make(chan *streamJob, 2*n)
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
+	n := opt.Workers
+	jobs := make(chan *anaJob, n)
+	order := make(chan *anaJob, 2*n)
+	slots := make(chan struct{}, 2*n)
 	var wg sync.WaitGroup
 	for range n {
 		wg.Go(func() {
 			for j := range jobs {
-				j.side, j.err = encodeChunk(p, r, j.pc, j.start)
-				j.pc = nil
+				if ctx.Err() == nil {
+					j.err = analyzeJob(p, r, size, j, opt.Verify)
+				} else {
+					j.err = context.Cause(ctx)
+				}
 				close(j.done)
 			}
 		})
 	}
-	type result struct {
-		out []byte
-		err error
-	}
-	collected := make(chan result, 1)
+
+	res := &Result{Params: p}
+	collected := make(chan struct{})
 	go func() {
-		var table, sides []byte
-		count := 0
-		var first error
+		defer close(collected)
+		x := &res.Index
+		last := time.Now()
+		failed := false
 		for j := range order {
 			<-j.done
-			if j.err != nil && first == nil {
-				first = j.err
+			<-slots
+			if failed {
+				continue
 			}
-			table = binary.AppendUvarint(table, uint64(j.plainLen))
-			table = binary.AppendUvarint(table, uint64(len(j.side)))
-			sides = append(sides, j.side...)
-			count++
+			err := j.err
+			if err == nil {
+				x.Chunks = append(x.Chunks, Chunk{Plain: x.Plain, Side: x.Side, Byte: j.start >> 3, LeadBits: uint8(j.start & 7)})
+				_, err = side.Write(j.side)
+				x.Side += int64(len(j.side))
+				x.Plain += j.plain
+				x.End = j.ownedEnd
+				res.Stored += j.stored
+			}
+			if err == nil && opt.MaxSide > 0 && x.End >= opt.MaxSideAfter && float64(x.Side) > opt.MaxSide*float64(x.End) {
+				err = fmt.Errorf("%w: %d bytes for the first %d of the stream", ErrTooCostly, x.Side, x.End)
+			}
+			if err != nil {
+				cancel(err)
+				failed = true
+				continue
+			}
+			if opt.Progress != nil && time.Since(last) >= time.Second {
+				opt.Progress(x.End)
+				last = time.Now()
+			}
 		}
-		out := binary.AppendUvarint([]byte{StreamVersion}, uint64(count))
-		out = append(append(out, table...), sides...)
-		collected <- result{out, first}
 	}()
 
-	perr := splitStream(r, size, o.chunkSize(), plain, func(j *streamJob) {
+	perr := splitStream(ctx, r, size, &opt, plain, func(j *anaJob) bool {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return false
+		}
 		order <- j
 		jobs <- j
+		return true
 	})
 	close(jobs)
 	close(order)
 	wg.Wait()
-	res := <-collected
+	<-collected
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
 	if perr != nil {
 		return nil, perr
 	}
-	if res.err != nil {
-		return nil, res.err
+	if opt.Progress != nil {
+		opt.Progress(res.Index.End)
 	}
-	return res.out, nil
+	return res, nil
 }
 
 func streamParams(r io.ReaderAt, size int64, o *Options) (Params, error) {
-	if o != nil && o.Params != nil {
+	if o.Params != nil {
 		if !o.Params.valid() {
 			return Params{}, fmt.Errorf("rankflate: invalid params %v", *o.Params)
 		}
 		return *o.Params, nil
 	}
-	maxK := 4096
-	if o != nil && o.MaxK > 0 {
-		maxK = o.MaxK
-	}
-	return Detect(r, size, 0, -1, nil, maxK)
+	return Detect(r, size, 0, -1, nil, o.MaxK)
 }
 
-// splitStream parses the stream, writing its plain text to plain and handing
-// each chunk of at least limit bytes of plain text, parsed, to emit.
-func splitStream(r io.ReaderAt, size int64, limit int, plain io.Writer, emit func(*streamJob)) error {
-	var cur *streamJob
-	var hist []byte // the 32 KiB of plain text before cur
-	end, tr, tbits, err := gzip.ParseBlocks(r, size, 0, nil, func(b *gzip.Block, pl []byte) error {
-		if cur == nil {
-			pc := &parsed{window: len(hist)}
-			pc.buf = append(make([]byte, 0, len(hist)+limit+len(pl)), hist...)
-			cur = &streamJob{pc: pc, start: b.StartBit, done: make(chan struct{})}
-		}
-		pc := cur.pc
-		pc.blocks = append(pc.blocks, blockOf(b))
-		pc.buf = append(pc.buf, pl...)
-		if _, err := plain.Write(pl); err != nil {
-			return err
-		}
-		if b.Final || len(pc.buf)-pc.window < limit {
-			return nil
-		}
-		hist = append(hist[:0], pc.buf[max(0, len(pc.buf)-windowSize):]...)
-		pc.endBit, cur.end, cur.plainLen = b.EndBit, b.EndBit, len(pc.buf)-pc.window
-		emit(cur)
-		cur = nil
-		return nil
-	})
+// analyzeJob parses and encodes one chunk, and verifies it if asked.
+func analyzeJob(p Params, r io.ReaderAt, size int64, j *anaJob, verify bool) error {
+	pc, err := parseChunk(r, size, j.start, j.end, j.window, -1)
 	if err != nil {
 		return err
 	}
-	if cur == nil {
-		return fmt.Errorf("rankflate: stream ends at a chunk boundary")
+	if pl := int64(len(pc.buf) - pc.window); pl != j.plain {
+		return fmt.Errorf("rankflate: chunk at bit %d parses to %d bytes, rapidgzip gave %d", j.start, pl, j.plain)
 	}
-	pc := cur.pc
-	pc.trailing, pc.tbits, pc.endBit = tr, tbits, end
-	cur.end, cur.plainLen = end, len(pc.buf)-pc.window
-	emit(cur)
+	for _, b := range pc.blocks {
+		if b.typ == 0 {
+			j.stored += int64(b.len)
+		}
+	}
+	j.ownedEnd = pc.ownedEnd()
+	if j.side, err = encodeChunk(p, r, pc, j.start, nil); err != nil {
+		return err
+	}
+	if !verify {
+		return nil
+	}
+	var got bytes.Buffer
+	if _, err := rebuild(j.side, pc.buf[pc.window:], j.window, &got); err != nil {
+		return fmt.Errorf("rankflate: verifying the chunk at bit %d: %w", j.start, err)
+	}
+	want := make([]byte, j.ownedEnd-j.start>>3)
+	if len(want) > 0 {
+		if _, err := r.ReadAt(want, j.start>>3); err != nil {
+			return err
+		}
+	}
+	if !bytes.Equal(got.Bytes(), want) {
+		return fmt.Errorf("rankflate: the chunk at bit %d rebuilds different bytes", j.start)
+	}
 	return nil
 }
 
-// blockOf copies what the model needs of a parsed block.
-func blockOf(b *gzip.Block) blk {
-	nb := blk{final: b.Final, typ: b.Type, pad: b.Pad, padBits: b.PadBits, len: b.Len}
-	if b.Type == 2 {
-		nb.header, nb.headerBits = bytes.Clone(b.Header), b.HeaderBits
+// splitStream decodes the stream with rapidgzip, writing its plain text to
+// plain, and hands emit each chunk: its bits, plain text size and window.
+// emit returns false to stop.
+func splitStream(ctx context.Context, r io.ReaderAt, size int64, o *Options, plain io.Writer, emit func(*anaJob) bool) error {
+	type cp struct{ bit, u int64 }
+	var pending []cp
+	rr, err := gzip.NewRawReaderAt(r, size, gzip.WithWorkers(o.Workers), gzip.WithLiveCheckpointWindows(false),
+		gzip.WithLiveCheckpoints(func(c gzip.Checkpoint) { pending = append(pending, cp{c.CompressedBit, c.Uncompressed}) }))
+	if err != nil {
+		return err
 	}
-	if b.Type != 0 {
-		nb.tokens = append([]gzip.Token(nil), b.Tokens[:len(b.Tokens)-1]...)
+	defer rr.Close()
+
+	const readSize = 1 << 20
+	buf := make([]byte, readSize)
+	var tail []byte // the plain text from tailStart up to read
+	var tailStart, read int64
+	var cut cp
+	var window []byte
+	tooLarge := func(n int64) error {
+		if o.MaxChunk > 0 && n > int64(o.MaxChunk) {
+			return fmt.Errorf("%w: %d bytes of plain text at bit %d", ErrChunkTooLarge, n, cut.bit)
+		}
+		return nil
 	}
-	return nb
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		k, rerr := rr.Read(buf)
+		if k > 0 {
+			if _, err := plain.Write(buf[:k]); err != nil {
+				return err
+			}
+			tail = append(tail, buf[:k]...)
+			read += int64(k)
+		}
+		for _, c := range pending {
+			if c.bit == cut.bit || c.u-cut.u < int64(o.ChunkSize) {
+				continue
+			}
+			if err := tooLarge(c.u - cut.u); err != nil {
+				return err
+			}
+			if max(0, c.u-windowSize) < tailStart || c.u > read {
+				return fmt.Errorf("rankflate: block boundary at %d of plain text outside %d-%d", c.u, tailStart, read)
+			}
+			if !emit(&anaJob{start: cut.bit, end: c.bit, plain: c.u - cut.u, window: window, done: make(chan struct{})}) {
+				return nil
+			}
+			window, cut = bytes.Clone(tail[max(0, c.u-windowSize)-tailStart:c.u-tailStart]), c
+		}
+		pending = pending[:0]
+		// Keep the windows of boundaries still to be reported: rapidgzip
+		// reports one at most a read late.
+		if keep := windowSize + 2*readSize; len(tail) > 2*keep {
+			drop := len(tail) - keep
+			tail = append(tail[:0], tail[drop:]...)
+			tailStart += int64(drop)
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return rerr
+		}
+	}
+	if err := tooLarge(read - cut.u); err != nil {
+		return err
+	}
+	emit(&anaJob{start: cut.bit, end: -1, plain: read - cut.u, window: window, done: make(chan struct{})})
+	return nil
 }
 
-// encodeChunk is Analyze on an already parsed chunk starting at start.
-func encodeChunk(p Params, r io.ReaderAt, pc *parsed, start int64) ([]byte, error) {
-	payload, err := encode(p, pc, nil, false)
-	if err != nil {
-		return nil, err
-	}
-	crc, err := sourceCRC(r, start, pc.endBit+int64(pc.tbits))
-	if err != nil {
-		return nil, err
-	}
-	side := appendHeader(make([]byte, 0, len(payload)+32), p, uint8(start&7), crc)
-	return append(side, payload...), nil
+type rebJob struct {
+	k             int
+	plain, window []byte
+	side          []byte
+	want          int64
+	out           bytes.Buffer
+	err           error
+	done          chan struct{}
 }
 
-// RebuildStream writes the deflate stream AnalyzeStream took apart, from
-// its side information and the plain text it wrote. Chunks rebuild on
-// o.Workers goroutines, each reading its window and plain text from plain;
-// one writer joins them in order. o.Params, if set, must match the side
-// information's.
-func RebuildStream(side []byte, plain io.ReaderAt, w io.Writer, o *Options) error {
-	if len(side) == 0 || side[0] != StreamVersion {
-		return fmt.Errorf("rankflate: not stream side information version %d", StreamVersion)
-	}
-	rest := side[1:]
-	count, k := binary.Uvarint(rest)
-	if k <= 0 || count > uint64(len(rest)) {
-		return errSide
-	}
-	rest = rest[k:]
-	type chunk struct {
-		off, n int64
-		side   []byte
-		out    []byte
-		v      uint8
-		nb     uint
-		err    error
-		done   chan struct{}
-	}
-	cs := make([]*chunk, count)
-	var off int64
-	lens := make([]int, count)
-	for i := range cs {
-		pn, k1 := binary.Uvarint(rest)
-		if k1 <= 0 {
-			return errSide
-		}
-		sn, k2 := binary.Uvarint(rest[k1:])
-		if k2 <= 0 || sn > uint64(len(rest)) || pn > 1<<40 {
-			return errSide
-		}
-		rest = rest[k1+k2:]
-		cs[i] = &chunk{off: off, n: int64(pn), done: make(chan struct{})}
-		lens[i] = int(sn)
-		off += int64(pn)
-	}
-	for i, c := range cs {
-		if lens[i] > len(rest) {
-			return errSide
-		}
-		c.side, rest = rest[:lens[i]], rest[lens[i]:]
-	}
-	if len(rest) != 0 {
-		return errSide
-	}
+// RebuildStream writes the stream AnalyzeStream took apart, from its index,
+// plain text and side information.
+func RebuildStream(ctx context.Context, x *Index, plain, side io.Reader, w io.Writer, o *Options) error {
+	return RebuildChunks(ctx, x, 0, len(x.Chunks), nil, plain, side, w, o)
+}
 
-	n := o.workers()
-	jobs := make(chan *chunk, n)
+// RebuildChunks writes the stream's bytes that chunks from to to-1 own:
+// from chunk from's Byte up to chunk to's (or End). window is the plain
+// text before chunk from (its last 32 KiB is used); plain and side start at
+// chunk from's offsets. Workers rebuild chunks in parallel, at most
+// 2×Workers in flight, each checked by its CRC: an error means some chunk's
+// side information or plain text was not Analyze's, and what was written
+// from that chunk on is garbage. If o.Params is set, every chunk must have
+// been made with it.
+func RebuildChunks(ctx context.Context, x *Index, from, to int, window []byte, plain, side io.Reader, w io.Writer, o *Options) error {
+	opt := o.get()
+	if from < 0 || to > len(x.Chunks) || from >= to {
+		return fmt.Errorf("rankflate: chunks %d-%d of %d", from, to, len(x.Chunks))
+	}
+	need := min(x.Chunks[from].Plain, windowSize)
+	if int64(len(window)) < need {
+		return fmt.Errorf("rankflate: window of %d bytes, chunk %d needs %d", len(window), from, need)
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	n := opt.Workers
+	jobs := make(chan *rebJob, n)
+	order := make(chan *rebJob, 2*n)
+	slots := make(chan struct{}, 2*n)
 	var wg sync.WaitGroup
 	for range n {
 		wg.Go(func() {
-			for c := range jobs {
-				c.err = func() error {
-					p, lead, _, _, err := parseHeader(c.side)
-					if err != nil {
-						return err
-					}
-					if o != nil && o.Params != nil && *o.Params != p {
-						return fmt.Errorf("rankflate: side information made with %v, not %v", p, *o.Params)
-					}
-					wl := min(c.off, windowSize)
-					buf := make([]byte, wl+c.n)
-					if k, err := plain.ReadAt(buf, c.off-wl); int64(k) < int64(len(buf)) {
-						if err == nil || err == io.EOF {
-							err = io.ErrUnexpectedEOF
-						}
-						return err
-					}
-					var out bytes.Buffer
-					c.v, c.nb, err = Rebuild(p, c.side, buf[wl:], buf[:wl], uint(lead), &out)
-					c.out = out.Bytes()
-					return err
-				}()
-				close(c.done)
+			for j := range jobs {
+				if ctx.Err() != nil {
+					j.err = context.Cause(ctx)
+				} else {
+					j.err = rebuildJob(j, opt.Params)
+				}
+				close(j.done)
 			}
 		})
 	}
-	feedDone := make(chan struct{})
+	collected := make(chan struct{})
 	go func() {
-		defer close(feedDone)
-		for _, c := range cs {
-			jobs <- c
-		}
-		close(jobs)
-	}()
-
-	// Join in order: a chunk's first byte ORs the bits the chunks before
-	// left pending.
-	var carry uint8
-	var carryBits uint
-	var werr error
-	for _, c := range cs {
-		<-c.done
-		if werr != nil {
-			continue
-		}
-		if c.err != nil {
-			werr = c.err
-			continue
-		}
-		out := c.out
-		if len(out) > 0 {
-			out[0] |= carry
-			carry, carryBits = 0, 0
-			if _, err := w.Write(out); err != nil {
-				werr = err
+		defer close(collected)
+		failed := false
+		for j := range order {
+			<-j.done
+			<-slots
+			if failed {
 				continue
 			}
+			if j.err == nil {
+				_, j.err = w.Write(j.out.Bytes())
+			}
+			if j.err != nil {
+				cancel(j.err)
+				failed = true
+			}
+			j.out = bytes.Buffer{}
 		}
-		carry |= c.v
-		carryBits = c.nb
-	}
-	<-feedDone
+	}()
+
+	perr := func() error {
+		win := bytes.Clone(window[int64(len(window))-need:])
+		for k := from; k < to; k++ {
+			pn, sn, end := x.span(k)
+			j := &rebJob{k: k, window: win, want: end - x.Chunks[k].Byte, done: make(chan struct{})}
+			j.plain, j.side = make([]byte, pn), make([]byte, sn)
+			if _, err := io.ReadFull(plain, j.plain); err != nil {
+				return fmt.Errorf("rankflate: plain text of chunk %d: %w", k, err)
+			}
+			if _, err := io.ReadFull(side, j.side); err != nil {
+				return fmt.Errorf("rankflate: side information of chunk %d: %w", k, err)
+			}
+			select {
+			case slots <- struct{}{}:
+			case <-ctx.Done():
+				return nil
+			}
+			order <- j
+			jobs <- j
+			next := append(bytes.Clone(win), j.plain...)
+			win = next[len(next)-min(len(next), windowSize):]
+		}
+		return nil
+	}()
+	close(jobs)
+	close(order)
 	wg.Wait()
-	if werr != nil {
-		return werr
-	}
-	if carryBits != 0 {
-		_, err := w.Write([]byte{carry})
+	<-collected
+	if err := context.Cause(ctx); err != nil {
 		return err
+	}
+	return perr
+}
+
+func rebuildJob(j *rebJob, want *Params) error {
+	p, err := rebuild(j.side, j.plain, j.window, &j.out)
+	if err != nil {
+		return fmt.Errorf("rankflate: chunk %d: %w", j.k, err)
+	}
+	if want != nil && p != *want {
+		return fmt.Errorf("rankflate: chunk %d made with %v, not %v", j.k, p, *want)
+	}
+	if int64(j.out.Len()) != j.want {
+		return fmt.Errorf("rankflate: chunk %d rebuilt %d bytes, the index says %d", j.k, j.out.Len(), j.want)
 	}
 	return nil
 }

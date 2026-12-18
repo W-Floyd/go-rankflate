@@ -3,12 +3,15 @@ package rankflate
 import (
 	"bytes"
 	"compress/flate"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -164,17 +167,18 @@ func blockStarts(t testing.TB, comp []byte) []int64 {
 }
 
 // roundTrip analyzes comp in chunks cut at the given block boundaries,
-// rebuilds each chunk apart, joins them and requires the original bytes and
-// plain text. It returns the side information's total size.
+// rebuilds each chunk apart, concatenates the bytes they own and requires
+// the original bytes and plain text. It returns the side information's
+// total size.
 func roundTrip(t testing.TB, p Params, comp, want []byte, cuts []int64) int {
 	t.Helper()
-	end := cuts[len(cuts)-1]
-	n := int((end + 7) / 8)
 	var plain, out []byte
-	var carry uint8
 	total := 0
 	for k := 0; k+1 < len(cuts); k++ {
 		start, stop := cuts[k], cuts[k+1]
+		if k+2 == len(cuts) {
+			stop = -1
+		}
 		window := plain[len(plain)-min(len(plain), 32768):]
 		var pb bytes.Buffer
 		side, err := Analyze(p, bytes.NewReader(comp), int64(len(comp)), start, stop, window, &pb)
@@ -183,30 +187,20 @@ func roundTrip(t testing.TB, p Params, comp, want []byte, cuts []int64) int {
 		}
 		total += len(side)
 		var rb bytes.Buffer
-		v, nb, err := Rebuild(p, side, pb.Bytes(), window, uint(start&7), &rb)
-		if err != nil {
+		if err := Rebuild(p, side, pb.Bytes(), window, &rb); err != nil {
 			t.Fatalf("rebuild %d-%d: %v", start, stop, err)
 		}
-		if uint(stop&7) != nb && k+2 < len(cuts) {
-			t.Fatalf("chunk %d-%d: %d pending bits", start, stop, nb)
+		if k+2 < len(cuts) && int64(len(out)+rb.Len()) != stop>>3 {
+			t.Fatalf("chunk %d-%d: owns up to byte %d, want %d", start, stop, len(out)+rb.Len(), stop>>3)
 		}
-		got := rb.Bytes()
-		if len(got) > 0 {
-			got[0] |= carry
-			carry = 0
-		}
-		out = append(out, got...)
-		carry |= v
+		out = append(out, rb.Bytes()...)
 		plain = append(plain, pb.Bytes()...)
-	}
-	if end&7 != 0 && carry != 0 || len(out) < n {
-		out = append(out, carry)
 	}
 	if !bytes.Equal(plain, want) {
 		t.Fatalf("plain %d bytes differ from %d at %d", len(plain), len(want), firstDiff(plain, want))
 	}
-	if !bytes.Equal(out, comp[:n]) {
-		t.Fatalf("rebuilt %d bytes differ from %d at %d", len(out), n, firstDiff(out, comp[:n]))
+	if !bytes.Equal(out, comp) {
+		t.Fatalf("rebuilt %d bytes differ from %d at %d", len(out), len(comp), firstDiff(out, comp))
 	}
 	return total
 }
@@ -275,23 +269,25 @@ func TestRebuildRejects(t *testing.T) {
 	q := p
 	q.K++
 	for name, call := range map[string]func() error{
-		"params": func() error { _, _, err := Rebuild(q, side, plain, nil, 0, io.Discard); return err },
-		"lead":   func() error { _, _, err := Rebuild(p, side, plain, nil, 3, io.Discard); return err },
-		"plain":  func() error { _, _, err := Rebuild(p, side, other, nil, 0, io.Discard); return err },
-		"short":  func() error { _, _, err := Rebuild(p, side, plain[:len(plain)-1], nil, 0, io.Discard); return err },
+		"params": func() error { return Rebuild(q, side, plain, nil, io.Discard) },
+		"plain":  func() error { return Rebuild(p, side, other, nil, io.Discard) },
+		"short":  func() error { return Rebuild(p, side, plain[:len(plain)-1], nil, io.Discard) },
 		"long": func() error {
-			_, _, err := Rebuild(p, side, append(slices.Clone(plain), 'x'), nil, 0, io.Discard)
-			return err
+			return Rebuild(p, side, append(slices.Clone(plain), 'x'), nil, io.Discard)
 		},
-		"window": func() error { _, _, err := Rebuild(p, side, plain, plain[:32768], 0, io.Discard); return err },
+		"window": func() error { return Rebuild(p, side, plain, plain[:32768], io.Discard) },
 		"version": func() error {
 			s := slices.Clone(side)
 			s[0]++
-			_, _, err := Rebuild(p, s, plain, nil, 0, io.Discard)
-			return err
+			return Rebuild(p, s, plain, nil, io.Discard)
 		},
-		"empty":    func() error { _, _, err := Rebuild(p, nil, plain, nil, 0, io.Discard); return err },
-		"truncate": func() error { _, _, err := Rebuild(p, side[:len(side)/2], plain, nil, 0, io.Discard); return err },
+		"empty": func() error { return Rebuild(p, nil, plain, nil, io.Discard) },
+		"lead": func() error {
+			s := slices.Clone(side)
+			s[len(s)-len(side)+leadAt(t, side)] = 1 // claims a lead bit at stream start
+			return Rebuild(p, s, plain, nil, io.Discard)
+		},
+		"truncate": func() error { return Rebuild(p, side[:len(side)/2], plain, nil, io.Discard) },
 	} {
 		if call() == nil {
 			t.Errorf("%s: rebuilt", name)
@@ -363,13 +359,15 @@ func FuzzRoundTrip(f *testing.F) {
 		})
 		window := plain[len(plain)-min(len(plain), 32768):]
 		var pb bytes.Buffer
+		if k+2 == len(cuts) {
+			stop = -1
+		}
 		side, err := Analyze(p, bytes.NewReader(comp), int64(len(comp)), start, stop, window, &pb)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var good bytes.Buffer
-		gv, gn, err := Rebuild(p, side, pb.Bytes(), window, uint(start&7), &good)
-		if err != nil {
+		if err := Rebuild(p, side, pb.Bytes(), window, &good); err != nil {
 			t.Fatal(err)
 		}
 		bad := slices.Clone(side)
@@ -379,41 +377,140 @@ func FuzzRoundTrip(f *testing.F) {
 			bad[int(flipAt)%len(bad)] ^= flip
 		}
 		var got bytes.Buffer
-		v, n, err := Rebuild(p, bad, pb.Bytes(), window, uint(start&7), &got)
-		if err == nil && (!bytes.Equal(got.Bytes(), good.Bytes()) || v != gv || n != gn) {
+		if err := Rebuild(p, bad, pb.Bytes(), window, &got); err == nil && !bytes.Equal(got.Bytes(), good.Bytes()) {
 			t.Fatalf("corrupt side information rebuilt different bits without an error")
 		}
 	})
 }
 
 // TestStream requires AnalyzeStream and RebuildStream to round-trip every
-// corpus stream with one worker and with several, at a chunk size that
-// cuts most streams many times.
+// corpus stream, with the same side information and index whatever the
+// worker count, and RebuildChunks to rebuild random ranges of chunks.
 func TestStream(t *testing.T) {
+	ctx := context.Background()
+	r := rand.New(rand.NewPCG(7, 8))
 	for _, s := range toolStreams(t) {
 		starts := blockStarts(t, s.comp)
 		comp := s.comp[:(starts[len(starts)-1]+7)/8]
-		for _, o := range []*Options{nil, {Workers: 1, ChunkSize: 1}, {Workers: 7, ChunkSize: 40 << 10}} {
-			var plain, out bytes.Buffer
-			side, err := AnalyzeStream(bytes.NewReader(comp), int64(len(comp)), &plain, o)
-			if err != nil {
-				t.Fatalf("%s %+v: %v", s.name, o, err)
-			}
-			if !bytes.Equal(plain.Bytes(), s.want) {
-				t.Fatalf("%s %+v: plain differs", s.name, o)
-			}
-			if err := RebuildStream(side, bytes.NewReader(plain.Bytes()), &out, o); err != nil {
-				t.Fatalf("%s %+v: rebuild: %v", s.name, o, err)
-			}
-			if !bytes.Equal(out.Bytes(), comp) {
-				t.Fatalf("%s %+v: rebuilt %d bytes differ from %d at %d", s.name, o, out.Len(), len(comp), firstDiff(out.Bytes(), comp))
-			}
-			bad := slices.Clone(side)
-			bad[len(bad)/2] ^= 0x10
-			var got bytes.Buffer
-			if err := RebuildStream(bad, bytes.NewReader(plain.Bytes()), &got, o); err == nil && !bytes.Equal(got.Bytes(), comp) {
-				t.Errorf("%s %+v: corrupt side information rebuilt different bits without an error", s.name, o)
+		// Bytes after the stream, as a gzip trailer, are not read.
+		src := append(slices.Clone(comp), 1, 2, 3, 4, 5, 6, 7, 8)
+		for _, cs := range []int{1, 40 << 10, 0} {
+			var ref []byte
+			var refIdx []byte
+			for _, workers := range []int{1, 7} {
+				o := &Options{Workers: workers, ChunkSize: cs, Verify: workers == 7}
+				var plain, side, out bytes.Buffer
+				res, err := AnalyzeStream(ctx, bytes.NewReader(src), int64(len(src)), &plain, &side, o)
+				if err != nil {
+					t.Fatalf("%s %+v: %v", s.name, o, err)
+				}
+				x := res.Index
+				if !bytes.Equal(plain.Bytes(), s.want) {
+					t.Fatalf("%s %+v: plain differs", s.name, o)
+				}
+				if x.End != int64(len(comp)) || x.Plain != int64(plain.Len()) || x.Side != int64(side.Len()) {
+					t.Fatalf("%s %+v: index totals %d/%d/%d, want %d/%d/%d", s.name, o, x.End, x.Plain, x.Side, len(comp), plain.Len(), side.Len())
+				}
+				enc := x.Encode()
+				var y Index
+				if err := y.Parse(enc); err != nil || !reflect.DeepEqual(&y, &x) {
+					t.Fatalf("%s %+v: index does not parse back: %v", s.name, o, err)
+				}
+				if ref == nil {
+					ref, refIdx = slices.Clone(side.Bytes()), enc
+				} else if !bytes.Equal(ref, side.Bytes()) || !bytes.Equal(refIdx, enc) {
+					t.Fatalf("%s chunk size %d: output depends on the worker count", s.name, cs)
+				}
+				if err := RebuildStream(ctx, &x, bytes.NewReader(plain.Bytes()), bytes.NewReader(side.Bytes()), &out, o); err != nil {
+					t.Fatalf("%s %+v: rebuild: %v", s.name, o, err)
+				}
+				if !bytes.Equal(out.Bytes(), comp) {
+					t.Fatalf("%s %+v: rebuilt %d bytes differ from %d at %d", s.name, o, out.Len(), len(comp), firstDiff(out.Bytes(), comp))
+				}
+				// A range of chunks.
+				from := r.IntN(len(x.Chunks))
+				to := from + 1 + r.IntN(len(x.Chunks)-from)
+				a, end := x.Chunks[from], x.End
+				if to < len(x.Chunks) {
+					end = x.Chunks[to].Byte
+				}
+				pl := plain.Bytes()
+				out.Reset()
+				err = RebuildChunks(ctx, &x, from, to, pl[max(0, a.Plain-32768):a.Plain],
+					bytes.NewReader(pl[a.Plain:]), bytes.NewReader(side.Bytes()[a.Side:]), &out, o)
+				if err != nil || !bytes.Equal(out.Bytes(), comp[a.Byte:end]) {
+					t.Fatalf("%s %+v: chunks %d-%d: %v", s.name, o, from, to, err)
+				}
+				bad := slices.Clone(side.Bytes())
+				bad[len(bad)/2] ^= 0x10
+				out.Reset()
+				if err := RebuildStream(ctx, &x, bytes.NewReader(pl), bytes.NewReader(bad), &out, o); err == nil && !bytes.Equal(out.Bytes(), comp) {
+					t.Errorf("%s %+v: corrupt side information rebuilt different bytes without an error", s.name, o)
+				}
 			}
 		}
 	}
+}
+
+// TestIndexParse requires Parse to reject indexes out of order or not
+// starting at zero.
+func TestIndexParse(t *testing.T) {
+	good := Index{Chunks: []Chunk{{0, 0, 0, 0}, {100, 40, 30, 3}}, Plain: 200, Side: 90, End: 70}
+	var x Index
+	if err := x.Parse(good.Encode()); err != nil || !reflect.DeepEqual(x, good) {
+		t.Fatalf("good index: %v %+v", err, x)
+	}
+	for name, bad := range map[string]Index{
+		"start":     {Chunks: []Chunk{{1, 0, 0, 0}}, Plain: 2, Side: 1, End: 1},
+		"lead":      {Chunks: []Chunk{{0, 0, 0, 2}}, Plain: 2, Side: 1, End: 1},
+		"side":      {Chunks: []Chunk{{0, 0, 0, 0}, {1, 0, 1, 0}}, Plain: 2, Side: 1, End: 2},
+		"byte":      {Chunks: []Chunk{{0, 0, 0, 0}, {1, 1, 0, 0}}, Plain: 2, Side: 2, End: 2},
+		"end":       {Chunks: []Chunk{{0, 0, 5, 0}}, Plain: 2, Side: 1, End: 5},
+		"emptyside": {Chunks: []Chunk{{0, 0, 0, 0}}, Plain: 2, Side: 0, End: 1},
+	} {
+		if err := x.Parse(bad.Encode()); err == nil {
+			t.Errorf("%s: parsed", name)
+		}
+	}
+	enc := good.Encode()
+	for i := range enc {
+		if err := x.Parse(enc[:i]); err == nil {
+			t.Errorf("prefix %d: parsed", i)
+		}
+	}
+	if err := x.Parse(append(slices.Clone(enc), 0)); err == nil {
+		t.Error("trailing byte: parsed")
+	}
+}
+
+// TestStreamLimits requires ErrTooCostly and ErrChunkTooLarge.
+func TestStreamLimits(t *testing.T) {
+	ctx := context.Background()
+	text := testText(t, 600<<10)
+	comp := flateAt(t, text, 6) // compress/flate: poorly predicted
+	_, err := AnalyzeStream(ctx, bytes.NewReader(comp), int64(len(comp)), io.Discard, io.Discard,
+		&Options{ChunkSize: 16 << 10, MaxSide: 0.001, MaxSideAfter: 1})
+	if !errors.Is(err, ErrTooCostly) {
+		t.Errorf("MaxSide: %v", err)
+	}
+	_, err = AnalyzeStream(ctx, bytes.NewReader(comp), int64(len(comp)), io.Discard, io.Discard,
+		&Options{ChunkSize: 16 << 10, MaxChunk: 1000})
+	if !errors.Is(err, ErrChunkTooLarge) {
+		t.Errorf("MaxChunk: %v", err)
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := AnalyzeStream(cctx, bytes.NewReader(comp), int64(len(comp)), io.Discard, io.Discard, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled: %v", err)
+	}
+}
+
+// leadAt returns the offset of a chunk's lead bits byte in its side
+// information.
+func leadAt(t *testing.T, side []byte) int {
+	_, rest, err := parseHeader(side)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(side) - len(rest) - 6
 }

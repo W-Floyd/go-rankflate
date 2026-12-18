@@ -9,6 +9,7 @@
 package rankflate
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -23,46 +24,60 @@ const Version = 1
 
 var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 
-// side information layout:
+// A chunk's side information:
 //
 //	byte    Version
 //	uvarint K, MaxLazy, GoodLength, NiceLength, MaxInsert, TooFar, MaxDist, Hash,
 //	        MinLength, EarlyExit
-//	byte    the first block's bit offset in its byte
-//	uint32  CRC-32C of the chunk's bits, LE, the first byte's lower bits and
-//	        the last byte's upper bits not the chunk's zero
+//	byte    lead bits: the chunk's first bit's offset in its byte
+//	byte    those bits, which the chunk before wrote: the chunk completes the
+//	        byte and owns it
+//	uint32  CRC-32C of the bytes the chunk owns, LE
 //	...     range-coded blocks
+//
+// A chunk owns the stream's bytes from the one holding its first bit up to,
+// not including, the one holding its last bit's successor, which the next
+// chunk owns; a chunk ending with the final block also owns the bits after
+// it up to the byte boundary.
 
-func appendHeader(dst []byte, p Params, lead uint8, crc uint32) []byte {
+type header struct {
+	p              Params
+	lead, leadBits uint8
+	crc            uint32
+}
+
+func appendHeader(dst []byte, h header) []byte {
+	p := h.p
 	dst = append(dst, Version)
 	for _, v := range []int{p.K, p.MaxLazy, p.GoodLength, p.NiceLength, p.MaxInsert, p.TooFar, p.MaxDist, p.Hash, p.MinLength, p.EarlyExit} {
 		dst = binary.AppendUvarint(dst, uint64(v))
 	}
-	dst = append(dst, lead)
-	return binary.LittleEndian.AppendUint32(dst, crc)
+	dst = append(dst, h.leadBits, h.lead)
+	return binary.LittleEndian.AppendUint32(dst, h.crc)
 }
 
-func parseHeader(side []byte) (p Params, lead uint8, crc uint32, rest []byte, err error) {
+func parseHeader(side []byte) (h header, rest []byte, err error) {
 	if len(side) == 0 {
-		return p, 0, 0, nil, errSide
+		return h, nil, errSide
 	}
 	if side[0] != Version {
-		return p, 0, 0, nil, fmt.Errorf("rankflate: side information version %d, want %d", side[0], Version)
+		return h, nil, fmt.Errorf("rankflate: side information version %d, want %d", side[0], Version)
 	}
 	side = side[1:]
 	vals := make([]int, 10)
 	for i := range vals {
 		v, n := binary.Uvarint(side)
 		if n <= 0 || v > 1<<20 {
-			return p, 0, 0, nil, errSide
+			return h, nil, errSide
 		}
 		vals[i], side = int(v), side[n:]
 	}
-	p = Params{vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], vals[6], vals[7], vals[8], vals[9]}
-	if len(side) < 5 || side[0] > 7 {
-		return p, 0, 0, nil, errSide
+	h.p = Params{vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], vals[6], vals[7], vals[8], vals[9]}
+	if len(side) < 6 || side[0] > 7 || side[1]>>side[0] != 0 {
+		return h, nil, errSide
 	}
-	return p, side[0], binary.LittleEndian.Uint32(side[1:]), side[5:], nil
+	h.leadBits, h.lead, h.crc = side[0], side[1], binary.LittleEndian.Uint32(side[2:])
+	return h, side[6:], nil
 }
 
 var errStop = errors.New("stop")
@@ -78,7 +93,8 @@ type parsed struct {
 }
 
 // parseChunk reads blocks from startBit up to endBit (or, with endBit < 0,
-// until the plain text passes limit bytes or the final block).
+// until the plain text passes limit bytes or the final block; limit < 0
+// means the final block).
 func parseChunk(r io.ReaderAt, size, startBit, endBit int64, window []byte, limit int) (*parsed, error) {
 	window = window[len(window)-min(len(window), windowSize):]
 	pc := &parsed{window: len(window)}
@@ -90,7 +106,7 @@ func parseChunk(r io.ReaderAt, size, startBit, endBit int64, window []byte, limi
 		nb := blockOf(b)
 		pc.blocks = append(pc.blocks, nb)
 		pc.buf = append(pc.buf, plain...)
-		if !b.Final && (b.EndBit == endBit || endBit < 0 && len(pc.buf)-pc.window >= limit) {
+		if !b.Final && (b.EndBit == endBit || endBit < 0 && limit >= 0 && len(pc.buf)-pc.window >= limit) {
 			return errStop
 		}
 		return nil
@@ -128,4 +144,16 @@ func encode(p Params, pc *parsed, st *Stats, fitting bool) ([]byte, error) {
 		m.codeTrailing(pc.trailing, pc.tbits)
 	}
 	return c.finish(), nil
+}
+
+// blockOf copies what the model needs of a parsed block.
+func blockOf(b *gzip.Block) blk {
+	nb := blk{final: b.Final, typ: b.Type, pad: b.Pad, padBits: b.PadBits, len: b.Len}
+	if b.Type == 2 {
+		nb.header, nb.headerBits = bytes.Clone(b.Header), b.HeaderBits
+	}
+	if b.Type != 0 {
+		nb.tokens = append([]gzip.Token(nil), b.Tokens[:len(b.Tokens)-1]...)
+	}
+	return nb
 }

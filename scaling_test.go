@@ -2,6 +2,7 @@ package rankflate
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"testing"
@@ -27,8 +28,8 @@ func BenchmarkScaling(b *testing.B) {
 			b.Fatal(err)
 		}
 		o := &Options{Params: &p, ChunkSize: 256 << 10}
-		var plain bytes.Buffer
-		side, err := AnalyzeStream(bytes.NewReader(comp), int64(len(comp)), &plain, o)
+		var plain, side bytes.Buffer
+		res, err := AnalyzeStream(context.Background(), bytes.NewReader(comp), int64(len(comp)), &plain, &side, o)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -40,9 +41,9 @@ func BenchmarkScaling(b *testing.B) {
 					b.SetBytes(int64(plain.Len()))
 					for b.Loop() {
 						if op == "analyze" {
-							_, err = AnalyzeStream(bytes.NewReader(comp), int64(len(comp)), io.Discard, &o)
+							_, err = AnalyzeStream(context.Background(), bytes.NewReader(comp), int64(len(comp)), io.Discard, io.Discard, &o)
 						} else {
-							err = RebuildStream(side, bytes.NewReader(plain.Bytes()), io.Discard, &o)
+							err = RebuildStream(context.Background(), &res.Index, bytes.NewReader(plain.Bytes()), bytes.NewReader(side.Bytes()), io.Discard, &o)
 						}
 						if err != nil {
 							b.Fatal(err)

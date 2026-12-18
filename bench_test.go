@@ -91,7 +91,7 @@ func BenchmarkRebuild(b *testing.B) {
 		}
 		b.SetBytes(int64(plain.Len()))
 		for b.Loop() {
-			if _, _, err := Rebuild(p, side, plain.Bytes(), nil, 0, io.Discard); err != nil {
+			if err := Rebuild(p, side, plain.Bytes(), nil, io.Discard); err != nil {
 				b.Fatal(err)
 			}
 		}

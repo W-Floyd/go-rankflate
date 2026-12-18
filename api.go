@@ -11,11 +11,14 @@ import (
 
 // Analyze reads a chunk: the deflate blocks from startBit to endBit, both
 // block boundaries, of the raw deflate stream in r (size bytes), with window
-// the plain text before startBit (its last 32 KiB is used). It returns the
-// chunk's side information and writes its plain text to plain.
+// the plain text before startBit (its last 32 KiB is used). endBit < 0 means
+// up to the final block. It returns the chunk's side information and writes
+// its plain text to plain.
 //
-// If the chunk's last block is the final block, the chunk also holds the
-// bits after it up to the byte boundary.
+// Rebuild gives back the bytes the chunk owns (see the format in
+// rankflate.go): from startBit's byte, which the side information completes
+// with the bits before startBit, up to endBit's byte, which the next chunk
+// owns; with the final block, up to the byte after the stream.
 func Analyze(p Params, r io.ReaderAt, size, startBit, endBit int64, window []byte, plain io.Writer) ([]byte, error) {
 	side, pc, err := analyze(p, r, size, startBit, endBit, window, nil)
 	if err != nil {
@@ -31,30 +34,45 @@ func analyze(p Params, r io.ReaderAt, size, startBit, endBit int64, window []byt
 	if !p.valid() {
 		return nil, nil, fmt.Errorf("rankflate: invalid params %v", p)
 	}
-	if endBit <= startBit || endBit > size*8 {
+	if startBit < 0 || startBit >= size*8 || endBit >= 0 && (endBit <= startBit || endBit > size*8) {
 		return nil, nil, fmt.Errorf("rankflate: bits %d-%d outside the stream", startBit, endBit)
 	}
-	pc, err := parseChunk(r, size, startBit, endBit, window, 0)
+	pc, err := parseChunk(r, size, startBit, endBit, window, -1)
 	if err != nil {
 		return nil, nil, err
 	}
-	crc, err := sourceCRC(r, startBit, pc.endBit+int64(pc.tbits))
-	if err != nil {
-		return nil, nil, err
+	side, err := encodeChunk(p, r, pc, startBit, st)
+	return side, pc, err
+}
+
+// encodeChunk codes a parsed chunk starting at start.
+func encodeChunk(p Params, r io.ReaderAt, pc *parsed, start int64, st *Stats) ([]byte, error) {
+	h := header{p: p, leadBits: uint8(start & 7)}
+	if h.leadBits > 0 {
+		var b [1]byte
+		if _, err := r.ReadAt(b[:], start>>3); err != nil {
+			return nil, err
+		}
+		h.lead = b[0] & (1<<h.leadBits - 1)
+	}
+	var err error
+	if h.crc, err = sourceCRC(r, start>>3, pc.ownedEnd()); err != nil {
+		return nil, err
 	}
 	payload, err := encode(p, pc, st, false)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	side := appendHeader(make([]byte, 0, len(payload)+16), p, uint8(startBit&7), crc)
-	return append(side, payload...), pc, nil
+	side := appendHeader(make([]byte, 0, len(payload)+32), h)
+	return append(side, payload...), nil
 }
 
-// sourceCRC checksums the stream's bits from start to end as Rebuild writes
-// them: the bits outside the range in the first and last bytes zero.
-func sourceCRC(r io.ReaderAt, start, end int64) (uint32, error) {
-	first, last := start>>3, (end+7)>>3
-	buf := make([]byte, min(last-first, 1<<20))
+// ownedEnd is the byte after the last the chunk owns.
+func (pc *parsed) ownedEnd() int64 { return (pc.endBit + int64(pc.tbits)) >> 3 }
+
+// sourceCRC checksums the stream's bytes from first to last.
+func sourceCRC(r io.ReaderAt, first, last int64) (uint32, error) {
+	buf := make([]byte, min(max(last-first, 0), 1<<20))
 	crc := uint32(0)
 	for off := first; off < last; {
 		n := min(int64(len(buf)), last-off)
@@ -65,38 +83,39 @@ func sourceCRC(r io.ReaderAt, start, end int64) (uint32, error) {
 			}
 			return 0, err
 		}
-		if off == first {
-			b[0] &^= 1<<(start&7) - 1
-		}
-		if off+n == last && end&7 != 0 {
-			b[n-1] &= 1<<(end&7) - 1
-		}
 		crc = crc32.Update(crc, castagnoli, b)
 		off += n
 	}
 	return crc, nil
 }
 
-// Rebuild writes the chunk's deflate bits from its side information, its
-// plain text and the window before it, as Analyze took them. The bits start
-// leadBits into their first byte, whose low bits the chunk before owns and
-// Rebuild writes as zero; the last byte's pending bits are returned, not
-// written, for the caller to join chunks rebuilt apart. Malformed side
+// Rebuild writes the bytes a chunk owns from its side information, its
+// plain text and the window before it, as Analyze took them. Malformed side
 // information, or plain text or a window other than Analyze's, gives an
-// error, never wrong bits.
-func Rebuild(p Params, side, plain, window []byte, leadBits uint, w io.Writer) (pending uint8, pendingBits uint, err error) {
-	sp, lead, crc, payload, err := parseHeader(side)
+// error, never wrong bytes reported as right; on an error, what was written
+// is garbage.
+func Rebuild(p Params, side, plain, window []byte, w io.Writer) error {
+	h, _, err := parseHeader(side)
 	if err != nil {
-		return 0, 0, err
+		return err
 	}
-	if sp != p {
-		return 0, 0, fmt.Errorf("rankflate: side information made with %v, not %v", sp, p)
+	if h.p != p {
+		return fmt.Errorf("rankflate: side information made with %v, not %v", h.p, p)
 	}
+	_, err = rebuild(side, plain, window, w)
+	return err
+}
+
+// rebuild is Rebuild with the parameters from the side information; it
+// returns them.
+func rebuild(side, plain, window []byte, w io.Writer) (Params, error) {
+	h, payload, err := parseHeader(side)
+	if err != nil {
+		return h.p, err
+	}
+	p := h.p
 	if !p.valid() {
-		return 0, 0, fmt.Errorf("rankflate: invalid params %v", p)
-	}
-	if uint(lead) != leadBits {
-		return 0, 0, fmt.Errorf("rankflate: chunk starts at bit %d of its byte, not %d", lead, leadBits)
+		return p, fmt.Errorf("rankflate: invalid params %v", p)
 	}
 	window = window[len(window)-min(len(window), windowSize):]
 	buf := make([]byte, len(window)+len(plain))
@@ -107,10 +126,10 @@ func Rebuild(p Params, side, plain, window []byte, leadBits uint, w io.Writer) (
 	m := newModel(p, c, buf, len(window))
 	nb, ok := c.gamma(m.gCount, 0)
 	if !ok || uint64(nb) > uint64(len(plain))+uint64(len(payload))*4096+16 {
-		return 0, 0, errSide
+		return p, errSide
 	}
 	out := make([]byte, 0, 1<<16)
-	bw := gzip.NewBitWriter(out, 0, leadBits)
+	bw := gzip.NewBitWriter(out, h.lead, uint(h.leadBits))
 	sum := uint32(0)
 	flush := func(force bool) error {
 		full := bw.Bytes()
@@ -135,60 +154,56 @@ func Rebuild(p Params, side, plain, window []byte, leadBits uint, w io.Writer) (
 	final := false
 	for range nb {
 		if final {
-			return 0, 0, errSide
+			return p, errSide
 		}
 		_, n := bw.Pending()
 		b.tokens = toks[:0]
 		start := m.pos
 		if err := m.codeBlock(&b, uint8(-(n+3))&7); err != nil {
-			return 0, 0, err
+			return p, err
 		}
 		if c.overrun() {
-			return 0, 0, errSide
+			return p, errSide
 		}
 		toks = b.tokens
 		final = b.final
-		h := byte(b2i(b.final)) | b.typ<<1
-		hdr3[0] = h
+		hb := byte(b2i(b.final)) | b.typ<<1
+		hdr3[0] = hb
 		gb = gzip.Block{Final: b.final, Type: b.typ, Header: hdr3[:], HeaderBits: 3}
 		switch b.typ {
 		case 0:
 			gb.Pad, gb.PadBits, gb.Len = b.pad, uint8(-(n+3))&7, b.len
 		case 2:
-			b.header[0] = b.header[0]&^7 | h
+			b.header[0] = b.header[0]&^7 | hb
 			gb.Header, gb.HeaderBits = b.header, b.headerBits
 		}
 		if b.typ != 0 {
 			gb.Tokens = append(b.tokens, gzip.EndOfBlock)
 		}
 		if err := gzip.EmitBlock(bw, &gb, buf[start:m.pos]); err != nil {
-			return 0, 0, errSide
+			return p, errSide
 		}
 		if err := flush(false); err != nil {
-			return 0, 0, err
+			return p, err
 		}
 	}
 	if final {
-		_, n := bw.Pending()
-		if n > 0 {
+		if _, n := bw.Pending(); n > 0 {
 			tb := uint8(-n & 7)
 			bw.WriteBits(uint64(m.codeTrailing(0, tb)), uint(tb))
 		}
 	}
 	if m.pos != len(buf) || c.overrun() {
-		return 0, 0, errSide
+		return p, errSide
 	}
+	// The partial last byte, if any, is the next chunk's.
 	if err := flush(true); err != nil {
-		return 0, 0, err
+		return p, err
 	}
-	v, n := bw.Pending()
-	if n > 0 {
-		sum = crc32.Update(sum, castagnoli, []byte{v})
+	if sum != h.crc {
+		return p, errChecksum
 	}
-	if sum != crc {
-		return 0, 0, errChecksum
-	}
-	return v, n, nil
+	return p, nil
 }
 
 var errChecksum = errors.New("rankflate: rebuilt bits fail the checksum")

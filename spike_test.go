@@ -63,7 +63,7 @@ type spikeRun struct {
 func runSpike(t testing.TB, comp []byte, end int64, p Params) spikeRun {
 	var st Stats
 	t0 := time.Now()
-	side, pc, err := analyze(p, bytes.NewReader(comp), int64(len(comp)), 0, end, nil, &st)
+	side, pc, err := analyze(p, bytes.NewReader(comp), int64(len(comp)), 0, -1, nil, &st)
 	if err != nil {
 		t.Fatalf("%v: %v", p, err)
 	}
@@ -71,13 +71,10 @@ func runSpike(t testing.TB, comp []byte, end int64, p Params) spikeRun {
 	plain := pc.buf[pc.window:]
 	var out bytes.Buffer
 	t0 = time.Now()
-	v, n, err := Rebuild(p, side, plain, nil, 0, &out)
+	err = Rebuild(p, side, plain, nil, &out)
 	tr := time.Since(t0)
 	if err != nil {
 		t.Fatalf("%v: rebuild: %v", p, err)
-	}
-	if n != 0 {
-		out.WriteByte(v)
 	}
 	want := comp[:(end+7)/8]
 	if !bytes.Equal(out.Bytes(), want) {
