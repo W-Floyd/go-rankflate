@@ -38,6 +38,13 @@ err = rankflate.RebuildChunks(ctx, &x, from, to, window, plainR, sideR, w, nil)
   whatever the stream's size. One deflate block larger than `ChunkSize`
   makes its chunk as large; `MaxChunk` fails such a stream with
   `ErrChunkTooLarge`.
+- **Speed against size.** Exactness needs the encoder's search replayed in
+  full: for gzip -6 to -9 that search is most of the CPU. `MaxK` caps it:
+  `MaxK: 32` gives side information of about 3-4% of the stream instead of
+  0.1%, at 1.4-1.7× less CPU in analysis and rebuild (BENCHMARKS.md, MAXK).
+  A mode coding tokens without any search was built and measured: hashing,
+  coding and decoding, which every mode pays, are half of replay's cost,
+  and at equal CPU a capped replay gives a third of its side information.
 - **Judging a stream first.** `Estimate` fits the parameters on the first
   MiB and forecasts the side information's share; `MaxSide` stops a full
   analysis as soon as it passes a bound.

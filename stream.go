@@ -23,6 +23,11 @@ type Options struct {
 	// on the stream and ChunkSize.
 	ChunkSize int
 	// Params, if set, skip Detect; MaxK bounds Detect's K (0: 4096).
+	// Replaying a shorter search than the encoder's trades side
+	// information for speed in analysis and rebuild alike: on gzip -6 to
+	// -9 text, MaxK 32 gives about 3-4% of the stream in side information
+	// instead of 0.1%, for about 1.4-1.7x less search (BENCHMARKS.md's
+	// MAXK section).
 	Params *Params
 	MaxK   int
 	// Verify checks each chunk on its worker, for a few percent more CPU.
