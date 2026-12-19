@@ -39,6 +39,11 @@ type Params struct {
 	// EarlyExit: 1 for zlib-ng's search below level 5, which stops at the
 	// first candidate passing its prefilter that is not longer.
 	EarlyExit int
+	// Model selects the predictor family: 0 is the zlib family above, the
+	// fields of which the other models ignore; see Model.
+	Model int
+	// Table selects a model's variant (the go-table model's encoder).
+	Table int
 }
 
 func (p Params) maxDist() int {
@@ -49,7 +54,11 @@ func (p Params) maxDist() int {
 }
 
 func (p Params) valid() bool {
-	return p.K >= 1 && p.K <= 1<<16 && p.MaxLazy >= 0 && p.MaxLazy <= maxMatch+1 &&
+	if p.Model != 0 {
+		m := modelByID(p.Model)
+		return m != nil && p == m.params(p.Table) && m.params(p.Table) != Params{}
+	}
+	return p.Table == 0 && p.K >= 1 && p.K <= 1<<16 && p.MaxLazy >= 0 && p.MaxLazy <= maxMatch+1 &&
 		p.GoodLength >= 0 && p.GoodLength <= maxMatch+1 && p.NiceLength >= minMatch && p.NiceLength <= maxMatch &&
 		p.MaxInsert >= 0 && p.MaxInsert <= maxMatch && p.TooFar >= 0 && p.TooFar <= windowSize &&
 		p.MaxDist >= 0 && p.MaxDist <= windowSize && (p.MaxDist == 0 || p.MaxDist >= minMatch) && p.Hash >= 0 && p.Hash <= 1 &&
@@ -57,6 +66,9 @@ func (p Params) valid() bool {
 }
 
 func (p Params) String() string {
+	if p.Model != 0 {
+		return fmt.Sprintf("model=%s table=%d", modelName(p.Model), p.Table)
+	}
 	return fmt.Sprintf("K=%d lazy=%d good=%d nice=%d ins=%d far=%d dist=%d hash=%d min=%d early=%d", p.K, p.MaxLazy, p.GoodLength, p.NiceLength, p.MaxInsert, p.TooFar, p.MaxDist, p.Hash, p.MinLength, p.EarlyExit)
 }
 
@@ -145,6 +157,8 @@ type model struct {
 	// of the distance coding the two sides do differently.
 	check  bool
 	hdrBuf []byte
+	// mc codes the blocks of a registered model (Params.Model != 0).
+	mc blockCoder
 }
 
 func newModel(p Params, c *coder, buf []byte, window int) *model {
@@ -163,6 +177,9 @@ func newModel(p Params, c *coder, buf []byte, window int) *model {
 	m.f.early = p.EarlyExit == 1
 	m.gCount, m.gHdrBits, m.gLonger, m.gShorter, m.gLen, m.gRaw = newGamma(), newGamma(), newGamma(), newGamma(), newGamma(), newGamma()
 	m.gHop[0], m.gHop[1] = newGamma(), newGamma()
+	if p.Model != 0 {
+		m.mc = modelByID(p.Model).newCoder(m)
+	}
 	return m
 }
 
@@ -248,7 +265,17 @@ func (m *model) codeBlock(b *blk, padBits uint8) error {
 	}
 	m.prevType = b.typ
 	if b.typ == 0 {
-		return m.codeStored(b, padBits)
+		from := m.pos
+		if err := m.codeStored(b, padBits); err != nil {
+			return err
+		}
+		if m.mc != nil {
+			m.mc.stored(from, m.pos)
+		}
+		return nil
+	}
+	if m.mc != nil {
+		return m.mc.codeBlock(b)
 	}
 	c.cat = catBlock
 	n := len(b.tokens)
@@ -475,6 +502,13 @@ func (m *model) codeHeader(b *blk) error {
 	c.cat = catHeader
 	pred, pn := m.tb.zlibHeader(m.hdrBuf, b.final, b.tokens)
 	m.hdrBuf = pred
+	return m.codeHeaderWith(b, pred, pn)
+}
+
+// codeHeaderWith codes b's header against the prediction pred, pn bits.
+func (m *model) codeHeaderWith(b *blk, pred []byte, pn int) error {
+	c := m.c
+	c.cat = catHeader
 	miss := !c.dec && (pn != b.headerBits || !bytes.Equal(pred, b.header))
 	if c.bit(&m.cHdrPred, b2i(miss)) == 0 {
 		if c.dec {

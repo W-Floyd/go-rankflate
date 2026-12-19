@@ -32,7 +32,7 @@ var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 //
 //	byte    Version
 //	uvarint K, MaxLazy, GoodLength, NiceLength, MaxInsert, TooFar, MaxDist, Hash,
-//	        MinLength, EarlyExit
+//	        MinLength, EarlyExit; or, for another model, 0, Model, Table
 //	byte    lead bits: the chunk's first bit's offset in its byte
 //	byte    those bits, which the chunk before wrote: the chunk completes the
 //	        byte and owns it
@@ -54,8 +54,14 @@ type header struct {
 func appendHeader(dst []byte, h header) []byte {
 	p := h.p
 	dst = append(dst, Version)
-	for _, v := range []int{p.K, p.MaxLazy, p.GoodLength, p.NiceLength, p.MaxInsert, p.TooFar, p.MaxDist, p.Hash, p.MinLength, p.EarlyExit} {
-		dst = binary.AppendUvarint(dst, uint64(v))
+	if p.Model != 0 {
+		dst = append(dst, 0)
+		dst = binary.AppendUvarint(dst, uint64(p.Model))
+		dst = binary.AppendUvarint(dst, uint64(p.Table))
+	} else {
+		for _, v := range []int{p.K, p.MaxLazy, p.GoodLength, p.NiceLength, p.MaxInsert, p.TooFar, p.MaxDist, p.Hash, p.MinLength, p.EarlyExit} {
+			dst = binary.AppendUvarint(dst, uint64(v))
+		}
 	}
 	dst = append(dst, h.leadBits, h.lead)
 	dst = binary.LittleEndian.AppendUint32(dst, h.crc)
@@ -70,15 +76,38 @@ func parseHeader(side []byte) (h header, rest []byte, err error) {
 		return h, nil, fmt.Errorf("rankflate: side information version %d, want %d", side[0], Version)
 	}
 	side = side[1:]
-	vals := make([]int, 10)
-	for i := range vals {
+	next := func() (int, bool) {
 		v, n := binary.Uvarint(side)
 		if n <= 0 || v > 1<<20 {
+			return 0, false
+		}
+		side = side[n:]
+		return int(v), true
+	}
+	vals := make([]int, 10)
+	ok := true
+	if vals[0], ok = next(); !ok {
+		return h, nil, errSide
+	}
+	if vals[0] == 0 {
+		// K is never 0 in the zlib family: 0 escapes to a model and its variant.
+		var m, t int
+		if m, ok = next(); ok {
+			t, ok = next()
+		}
+		if !ok || m == 0 {
 			return h, nil, errSide
 		}
-		vals[i], side = int(v), side[n:]
+		h.p = Params{Model: m, Table: t}
+	} else {
+		for i := 1; i < len(vals) && ok; i++ {
+			vals[i], ok = next()
+		}
+		if !ok {
+			return h, nil, errSide
+		}
+		h.p = Params{K: vals[0], MaxLazy: vals[1], GoodLength: vals[2], NiceLength: vals[3], MaxInsert: vals[4], TooFar: vals[5], MaxDist: vals[6], Hash: vals[7], MinLength: vals[8], EarlyExit: vals[9]}
 	}
-	h.p = Params{vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], vals[6], vals[7], vals[8], vals[9]}
 	if len(side) < 10 || side[0] > 7 || side[1]>>side[0] != 0 {
 		return h, nil, errSide
 	}
