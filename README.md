@@ -89,6 +89,26 @@ The predictor is fed only plain text, identically in analysis and rebuild
 - `Detect` fits the parameters by successive halving over zlib's and
   zlib-ng's level presets on the first MiB.
 
+### Models
+
+The above is model 0, the zlib family. `Params.Model` selects another
+predictor family, registered in models.go (`Model`: an ID frozen in each
+chunk's header, a recognizer, a block coder). `Detect` first replays the
+start of the stream through each recognizer: a clean hit is taken without
+the zlib family's search, a near one races it on the sample.
+
+- **go-table** (ID 1) runs Go's compress/flate fast encoders on the plain
+  text: one table of positions, a skipping scan, blocks of 65535 input
+  bytes, and its Huffman code construction for the dynamic headers.
+  `Params.Table` picks the encoder (the `goTables` rows: the newer BestSpeed
+  and the original one), which the single-table family's parameters
+  describe. A block is coded as such pieces; a piece costs one bit when its
+  tokens are as predicted (a few bytes per stream), else the tokens that
+  differ are coded by the zlib-family predictor. A chunk starts from the
+  encoder's state rebuilt out of the 32 KiB window, which is approximate:
+  the first piece of a chunk of the newer encoder, whose scan the lost
+  history throws out of phase, costs a few KiB.
+
 ### Why Verify
 
 Analysis and rebuild run one model, so encoder and decoder cannot disagree

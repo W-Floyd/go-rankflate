@@ -71,3 +71,7 @@ func raceModels(pc *parsed) (best Params, ok, clean bool) {
 	}
 	return best, ok, false
 }
+
+// fallbackParams are the zlib-family predictor a model's block coder codes
+// the tokens it did not predict with, cheaper than raw distances.
+var fallbackParams = Params{K: 16, NiceLength: 64, MaxDist: zlibMaxDist}

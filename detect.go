@@ -96,6 +96,12 @@ func fitRanked(pc *parsed, maxK, n int) ([]Params, error) {
 // a quarter, the best n (2 at least) on all of it; then caps their K at
 // maxK.
 func halve(pc *parsed, maxK, n, sample int) ([]Params, error) {
+	// A registered model that replays the stream's start cleanly wins
+	// without the zlib family's search; one that merely fits races it below.
+	mp, mok, clean := raceModels(pc)
+	if clean {
+		return []Params{mp}, nil
+	}
 	ps := candidates()
 	for _, round := range []struct{ plain, keep int }{{sample / 16, max(8, n)}, {sample / 4, max(2, n)}, {sample, n}} {
 		view := pc.prefix(round.plain)
@@ -106,6 +112,17 @@ func halve(pc *parsed, maxK, n, sample int) ([]Params, error) {
 	}
 	for i := range ps {
 		ps[i].K = min(ps[i].K, maxK)
+	}
+	if mok {
+		view := pc.prefix(sample / 4)
+		a, err := encode(mp, view, nil, true, false)
+		if err != nil {
+			return ps, nil
+		}
+		b, err := encode(ps[0], view, nil, true, false)
+		if err == nil && len(a) < len(b) {
+			ps = append([]Params{mp}, ps...)[:max(n, 1)]
+		}
 	}
 	return ps, nil
 }

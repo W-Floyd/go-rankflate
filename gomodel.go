@@ -106,11 +106,11 @@ func warm(e *goEnc, buf []byte, window int) {
 func (goTableModel) newCoder(m *model) blockCoder {
 	g := &goTables[m.p.Table]
 	c := &goCoder{m: m, g: g, enc: newGoEnc(g)}
-	initProbs(&c.cFull, &c.cMore[0], &c.cMore[1], &c.cLong258)
+	initProbs(&c.cFull, &c.cMore[0], &c.cMore[1])
 	for i := range 2 {
-		initProbs(&c.cHuff[i], &c.cExact[i], &c.cHit[i], &c.cIsMatch[i])
+		initProbs(&c.cHuff[i], &c.cExact[i], &c.cHit[i])
 	}
-	c.gPiece, c.gLen, c.gDist = newGamma(), newGamma(), newGamma()
+	c.gPiece = newGamma()
 	warm(c.enc, m.f.buf, m.pos)
 	return c
 }
@@ -131,11 +131,10 @@ type goCoder struct {
 	cFull prob
 	// cHuff: all literals, given the encoder's own rule; cExact: the tokens
 	// are as predicted, given whether the piece before was.
-	cHuff, cExact, cHit, cIsMatch [2]prob
-	cMore                         [2]prob
-	cLong258                      prob
-	gPiece, gLen, gDist           *gamma
-	prevExact, prevHit, prevMatch int
+	cHuff, cExact, cHit [2]prob
+	cMore               [2]prob
+	gPiece              *gamma
+	prevExact, prevHit  int
 }
 
 func (c *goCoder) stored(from, to int) {
@@ -329,7 +328,7 @@ func (c *goCoder) codeTokens(b *blk, act []gzip.Token, pos, L int) error {
 				return err
 			}
 		}
-		if cd.stats != nil {
+		if cd.stats != nil && hit {
 			if tok.IsMatch() {
 				cd.stats.Matches++
 			} else {
@@ -348,40 +347,15 @@ func (c *goCoder) codeTokens(b *blk, act []gzip.Token, pos, L int) error {
 	return nil
 }
 
-// explicit codes a token the prediction does not give.
+// explicit codes a token the prediction does not give, as the zlib-family
+// predictor over the hash chains would.
 func (c *goCoder) explicit(a gzip.Token, i, end int) (gzip.Token, error) {
-	m, cd := c.m, c.m.c
-	cd.cat = catMatchDecision
-	if !cd.dec && !a.IsMatch() {
-		cd.cat = catLitDecision
-	}
-	if cd.bit(&c.cIsMatch[c.prevMatch], b2i(a.IsMatch())) == 0 {
-		c.prevMatch = 0
-		if !cd.dec && a.Literal() != m.f.buf[i] {
-			return 0, fmt.Errorf("%w: the literal at %d", ErrPlainMismatch, i)
-		}
-		return gzip.LiteralToken(m.f.buf[i]), nil
-	}
-	c.prevMatch = 1
-	al, ad := a.Match()
-	cd.cat = catLength
-	v, ok := cd.gamma(c.gLen, uint32(al-minMatch))
-	if !ok || int(v) > maxMatch-minMatch {
-		return 0, errSide
-	}
-	l := minMatch + int(v)
-	cd.cat = catDist
-	v, ok = cd.gamma(c.gDist, uint32(ad-1))
-	if !ok || v >= windowSize {
-		return 0, errSide
-	}
-	d := int(v) + 1
-	if l > end-i || d > i || m.f.matchLen(i-d, i, l) != l {
+	m := c.m
+	m.pos = i
+	m.catchUp()
+	tok, err := m.token(a)
+	if err == nil && i+tokenLen(tok) > end {
 		return 0, m.mismatch(i)
 	}
-	tok := gzip.MatchToken(l, d)
-	if l == maxMatch && cd.bit(&c.cLong258, b2i(a.Long258())) == 1 {
-		tok = gzip.Long258Token(d)
-	}
-	return tok, nil
+	return tok, err
 }

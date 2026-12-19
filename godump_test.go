@@ -2,6 +2,7 @@ package rankflate
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -37,4 +38,26 @@ func TestGoStreams(t *testing.T) {
 		}
 		fmt.Printf("; exact lengths %d, exact dists %d, dist escapes %d\n", st.LenExact, st.DistExact, st.DistEscape)
 	}
+}
+
+// TestGoChunked reports the side information of 1 MiB chunks, verified and
+// rebuilt, against the whole stream's.
+func TestGoChunked(t *testing.T) {
+	files, _ := filepath.Glob(os.Getenv("STREAMS") + "/*.deflate")
+	var sumSide, sumStream int
+	for _, f := range files {
+		comp, _ := os.ReadFile(f)
+		var plain, side, out bytes.Buffer
+		res, err := AnalyzeStream(context.Background(), bytes.NewReader(comp), int64(len(comp)), &plain, &side, &Options{ChunkSize: 1 << 20, Verify: true, VerifySample: 1})
+		if err != nil {
+			t.Fatal(f, err)
+		}
+		if err := RebuildStream(context.Background(), &res.Index, bytes.NewReader(plain.Bytes()), bytes.NewReader(side.Bytes()), &out, nil); err != nil || !bytes.Equal(out.Bytes(), comp) {
+			t.Fatal(f, "rebuild", err)
+		}
+		fmt.Printf("%s: stream %d chunks %d side %d (%.4f%%) %v\n", filepath.Base(f), len(comp), len(res.Index.Chunks), side.Len(), 100*float64(side.Len())/float64(len(comp)), res.Params)
+		sumSide += side.Len()
+		sumStream += len(comp)
+	}
+	fmt.Printf("total: stream %d side %d\n", sumStream, sumSide)
 }

@@ -241,7 +241,8 @@ func randomCuts(r *rand.Rand, starts []int64, n int) []int64 {
 
 // TestRoundTrip requires every corpus stream to rebuild exactly, whole and
 // cut into chunks at random block boundaries, with parameters from Detect
-// and with ones far off.
+// and with ones far off (the go-table model, too, on streams it does not
+// predict).
 func TestRoundTrip(t *testing.T) {
 	r := rand.New(rand.NewPCG(3, 4))
 	for _, s := range toolStreams(t) {
@@ -258,7 +259,7 @@ func TestRoundTrip(t *testing.T) {
 			}
 			// Every block a chunk of its own.
 			roundTrip(t, p, comp, s.want, starts)
-			for _, q := range []Params{{K: 1, NiceLength: 3}, {K: 7, MaxLazy: 259, GoodLength: 0, NiceLength: 258, MaxInsert: 3, TooFar: 1, MaxDist: 100}} {
+			for _, q := range []Params{{K: 1, NiceLength: 3}, {K: 7, MaxLazy: 259, GoodLength: 0, NiceLength: 258, MaxInsert: 3, TooFar: 1, MaxDist: 100}, {Model: modelGoTable}, {Model: modelGoTable, Table: 1}} {
 				roundTrip(t, q, comp, s.want, randomCuts(r, starts, 3))
 			}
 		})

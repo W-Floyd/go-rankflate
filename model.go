@@ -118,7 +118,10 @@ func lenBucket(l int) int {
 
 // model is the predictor and its contexts, shared by analysis and rebuild.
 type model struct {
-	p   Params
+	p Params
+	// pp are the parameters of the predictor over the hash chains: p, or
+	// for another model a fixed set its block coder falls back on.
+	pp  Params
 	c   *coder
 	f   *finder
 	pos int // next position in f.buf to code
@@ -162,7 +165,11 @@ type model struct {
 }
 
 func newModel(p Params, c *coder, buf []byte, window int) *model {
-	m := &model{p: p, c: c, f: newFinder(buf, p.maxDist(), p.Hash == 1), pos: window, cachePos: -1, prevCount: -1, prevStored: -1}
+	pp := p
+	if p.Model != 0 {
+		pp = fallbackParams
+	}
+	m := &model{p: p, pp: pp, c: c, f: newFinder(buf, pp.maxDist(), pp.Hash == 1), pos: window, cachePos: -1, prevCount: -1, prevStored: -1}
 	initProbs(&m.cHdrPred, &m.cFinal, &m.cPadZero, &m.cStoredEq, &m.cCountEq, &m.cLong258, &m.cTrailZero, &m.cEsc[0], &m.cEsc[1])
 	for i := range m.cType {
 		initSlice(m.cType[i][:])
@@ -174,7 +181,7 @@ func newModel(p Params, c *coder, buf []byte, window int) *model {
 		initSlice(m.cLenEq[i][:])
 	}
 	initSlice(m.cLonger[:])
-	m.f.early = p.EarlyExit == 1
+	m.f.early = pp.EarlyExit == 1
 	m.gCount, m.gHdrBits, m.gLonger, m.gShorter, m.gLen, m.gRaw = newGamma(), newGamma(), newGamma(), newGamma(), newGamma(), newGamma()
 	m.gHop[0], m.gHop[1] = newGamma(), newGamma()
 	if p.Model != 0 {
@@ -205,8 +212,8 @@ func b2i(b bool) int {
 // search is the predictor's match at i among k candidates, if longer than
 // from.
 func (m *model) search(i, k, from int) (int, int, bool) {
-	l, d, ex := m.f.best(i, k, m.p.NiceLength, from)
-	if m.p.TooFar > 0 && l == minMatch && d > m.p.TooFar || l < m.p.MinLength {
+	l, d, ex := m.f.best(i, k, m.pp.NiceLength, from)
+	if m.pp.TooFar > 0 && l == minMatch && d > m.pp.TooFar || l < m.pp.MinLength {
 		return 0, 0, false
 	}
 	return l, d, ex
@@ -218,7 +225,7 @@ func (m *model) predict(i int) (length, dist, kind int, exhausted bool) {
 	if m.cachePos == i {
 		length, dist, exhausted = m.cacheLen, m.cacheDist, m.cacheExhausted
 	} else {
-		length, dist, exhausted = m.search(i, m.p.K, 0)
+		length, dist, exhausted = m.search(i, m.pp.K, 0)
 	}
 	m.f.insert(i)
 	m.hashed = i + 1
@@ -226,11 +233,11 @@ func (m *model) predict(i int) (length, dist, kind int, exhausted bool) {
 	if length < minMatch {
 		return 0, 0, kindNone, exhausted
 	}
-	if m.p.MaxLazy == 0 || length >= m.p.MaxLazy || i+1 >= len(m.f.buf) {
+	if m.pp.MaxLazy == 0 || length >= m.pp.MaxLazy || i+1 >= len(m.f.buf) {
 		return length, dist, kindMatch, exhausted
 	}
-	k := m.p.K
-	if length >= m.p.GoodLength {
+	k := m.pp.K
+	if length >= m.pp.GoodLength {
 		k = max(1, k>>2)
 	}
 	// As zlib, look only for a longer match: that is the best there too.
@@ -358,7 +365,7 @@ func (m *model) token(act gzip.Token) (gzip.Token, error) {
 	isMatch := 0
 	// Only zlib's hash chains hold every 3-byte match: no candidate there
 	// means a literal.
-	if kind != kindNone || !exhausted || m.p.MaxInsert != 0 || m.p.Hash != 0 {
+	if kind != kindNone || !exhausted || m.pp.MaxInsert != 0 || m.pp.Hash != 0 {
 		if !c.dec && c.stats != nil {
 			c.cat = catLitDecision
 			if act.IsMatch() {
@@ -474,7 +481,7 @@ func (m *model) token(act gzip.Token) (gzip.Token, error) {
 			c.stats.LenExact++
 		}
 	}
-	if m.p.MaxInsert == 0 || l <= m.p.MaxInsert {
+	if m.pp.MaxInsert == 0 || l <= m.pp.MaxInsert {
 		f.insertRun(i+1, i+l)
 	} else if f.ng {
 		f.insert(i + l - 1)
