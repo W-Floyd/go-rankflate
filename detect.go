@@ -102,9 +102,17 @@ func halve(pc *parsed, maxK, n, sample int) ([]Params, error) {
 	if clean {
 		return []Params{mp}, nil
 	}
-	ps := candidates()
+	ps := prune(candidates(), pc)
+	var last *parsed
 	for _, round := range []struct{ plain, keep int }{{sample / 16, max(8, n)}, {sample / 4, max(2, n)}, {sample, n}} {
 		view := pc.prefix(round.plain)
+		if view == last {
+			// A sample shorter than the last round's whole: ranking it again, a stable
+			// sort of an order it gave, gives that order.
+			ps = ps[:min(round.keep, len(ps))]
+			continue
+		}
+		last = view
 		var err error
 		if ps, err = rank(ps, view, round.keep); err != nil {
 			return nil, err
@@ -125,6 +133,36 @@ func halve(pc *parsed, maxK, n, sample int) ([]Params, error) {
 		}
 	}
 	return ps, nil
+}
+
+// prune drops the candidates that never emit a match of length 3, when pc
+// has one. (Its having none rules out nothing: those emitting them can fit
+// best on their other settings.)
+func prune(ps []Params, pc *parsed) []Params {
+	if !hasShortMatch(pc) {
+		return ps
+	}
+	out := make([]Params, 0, len(ps))
+	for _, p := range ps {
+		if p.MinLength <= minMatch {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// hasShortMatch says whether pc holds a match of length 3.
+func hasShortMatch(pc *parsed) bool {
+	for _, b := range pc.blocks {
+		for _, t := range b.ctoks {
+			if t&litRun == 0 && t.IsMatch() {
+				if l, _ := t.Match(); l == minMatch {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // rank returns the keep of ps coding pc in the least side information,

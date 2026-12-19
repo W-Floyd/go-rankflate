@@ -22,6 +22,21 @@ type Options struct {
 	// much plain text after its start; 0 means 1 MiB. The cuts depend only
 	// on the stream and ChunkSize.
 	ChunkSize int
+	// Priors, if Params is not set and Adapt is at most 1, are tried before
+	// Detect, in order, on the stream's start (adaptBase of plain text in
+	// Huffman blocks): parameters fitted on another stream likely from the
+	// same encoder, such as another member of one archive, with the share
+	// of its sample they cost there (Result.Share). The first costing at
+	// most PriorSlack times that share (0: 1.2), plus a tenth of a percent,
+	// is the stream's, and Detect is skipped: one encode of the start
+	// against Detect's dozens.
+	Priors     []Prior
+	PriorSlack float64
+	// Fitted, if set, is called once Detect has fitted the stream's
+	// parameters, before its chunks are analyzed, with the share of the
+	// start they cost: for a caller to offer them as a Prior to streams
+	// analyzed alongside. Not called for Params or a prior taken.
+	Fitted func(Prior)
 	// Params, if set, skip Detect; MaxK caps the K Detect fits (0: 4096),
 	// keeping the level it found. Replaying a shorter search than the
 	// encoder's trades side information for speed in analysis and rebuild
@@ -53,6 +68,8 @@ type Options struct {
 	MaxChunk int
 	// Progress, if set, is kept up to date for the caller to poll.
 	Progress *Progress
+
+	fromPrior bool // set by streamParams
 	// Adapt chooses parameters chunk by chunk. By default (0) a chunk
 	// keeps the stream's unless they code it badly, at over 1% of its
 	// bytes and over 4× what Detect's sample cost: then it is fitted afresh
@@ -94,6 +111,9 @@ func (o *Options) get() Options {
 	if v.MaxK <= 0 {
 		v.MaxK = 4096
 	}
+	if v.PriorSlack <= 0 {
+		v.PriorSlack = 1.2
+	}
 	if v.MaxSideAfter <= 0 {
 		v.MaxSideAfter = 4 << 20
 	}
@@ -111,7 +131,22 @@ type Result struct {
 	Stored int64
 	// Adapted counts the chunks that chose other parameters than Params.
 	Adapted int
+	// Share is the side information Params cost on the stream's start, as
+	// a share of the bytes it came from: a Prior's for another stream.
+	Share float64
+	// FromPrior says Params came from Options.Priors, Detect skipped.
+	FromPrior bool
 }
+
+// Prior is parameters fitted on another stream, and the share of its start
+// they cost there (Result.Share).
+type Prior struct {
+	Params Params
+	Share  float64
+}
+
+// priorFloor is the share a prior may cost past its own, whatever its own.
+const priorFloor = 0.001
 
 type anaJob struct {
 	k          int
@@ -196,7 +231,7 @@ func analyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 		})
 	}
 
-	res := &Result{Params: p}
+	res := &Result{Params: p, Share: base, FromPrior: opt.fromPrior}
 	collected := make(chan struct{})
 	go func() {
 		defer close(collected)
@@ -276,23 +311,52 @@ func streamParams(r io.ReaderAt, size int64, o *Options) ([]Params, float64, err
 	if err != nil {
 		return nil, 0, err
 	}
+	// The baseline is the start's: a sample spanning a change of encoder
+	// would raise it past the chunks the change made costly.
+	head := pc.prefix(adaptBase)
 	var ps []Params
 	if o.Params != nil {
 		if !o.Params.valid() {
 			return nil, 0, fmt.Errorf("rankflate: invalid params %v", *o.Params)
 		}
 		ps = []Params{*o.Params}
+	} else if p, share, ok := tryPriors(head, o); ok {
+		o.fromPrior = true
+		return []Params{p}, share, nil
 	} else if ps, err = fitRanked(pc, o.MaxK, max(1, o.Adapt)); err != nil {
 		return nil, 0, err
 	}
-	// The baseline is the start's: a sample spanning a change of encoder
-	// would raise it past the chunks the change made costly.
-	head := pc.prefix(adaptBase)
 	side, err := encode(ps[0], head, nil, true, false)
 	if err != nil {
 		return nil, 0, err
 	}
-	return ps, float64(len(side)) / float64(max(1, compressedBytes(head))), nil
+	share := float64(len(side)) / float64(max(1, compressedBytes(head)))
+	if o.Fitted != nil && o.Params == nil {
+		o.Fitted(Prior{ps[0], share})
+	}
+	return ps, share, nil
+}
+
+// tryPriors returns the first of o.Priors that codes head within its
+// slack, and the share it costs.
+func tryPriors(head *parsed, o *Options) (Params, float64, bool) {
+	if o.Adapt > 1 {
+		return Params{}, 0, false
+	}
+	n := float64(max(1, compressedBytes(head)))
+	for _, pr := range o.Priors {
+		if !pr.Params.valid() {
+			continue
+		}
+		side, err := encode(pr.Params, head, nil, true, false)
+		if err != nil {
+			continue
+		}
+		if share := float64(len(side)) / n; share <= pr.Share*o.PriorSlack+priorFloor {
+			return pr.Params, share, true
+		}
+	}
+	return Params{}, 0, false
 }
 
 // adaptBase is the plain text in Huffman blocks Adapt's baseline is coded

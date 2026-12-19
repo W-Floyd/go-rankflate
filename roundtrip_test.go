@@ -253,6 +253,9 @@ func TestRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if all := detectAll(t, comp); p != all {
+				t.Errorf("Detect %v, every candidate on every round %v", p, all)
+			}
 			roundTrip(t, p, comp, s.want, []int64{0, starts[len(starts)-1]})
 			for range 3 {
 				roundTrip(t, p, comp, s.want, randomCuts(r, starts, 1+r.IntN(8)))
@@ -264,6 +267,35 @@ func TestRoundTrip(t *testing.T) {
 			}
 		})
 	}
+}
+
+// detectAll is Detect without its shortcuts: every candidate ranked on
+// every round, for the tests to hold them to it.
+func detectAll(t *testing.T, comp []byte) Params {
+	t.Helper()
+	pc, err := parseChunk(bytes.NewReader(comp), int64(len(comp)), 0, -1, nil, detectSample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mp, mok, clean := raceModels(pc)
+	if clean {
+		return mp
+	}
+	ps := candidates()
+	for _, round := range []struct{ plain, keep int }{{detectSample / 16, 8}, {detectSample / 4, 2}, {detectSample, 1}} {
+		if ps, err = rank(ps, pc.prefix(round.plain), round.keep); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if mok {
+		view := pc.prefix(detectSample / 4)
+		a, aerr := encode(mp, view, nil, true, false)
+		b, berr := encode(ps[0], view, nil, true, false)
+		if aerr == nil && berr == nil && len(a) < len(b) {
+			return mp
+		}
+	}
+	return ps[0]
 }
 
 // TestRebuildRejects requires errors for side information that does not
@@ -773,5 +805,64 @@ func TestAdapt(t *testing.T) {
 		if sizes[a] > sizes[-1]/4 {
 			t.Errorf("adapt %d: %d bytes, not adapting %d", a, sizes[a], sizes[-1])
 		}
+	}
+}
+
+// TestPriors requires a prior from a stream of the same encoder to stand in
+// for Detect, one from another to be passed over, and every stream to
+// round-trip either way.
+func TestPriors(t *testing.T) {
+	if _, err := exec.LookPath("gzip"); err != nil {
+		t.Skip("no gzip")
+	}
+	text := testText(t, 1200<<10)
+	gz := func(level string, in []byte) []byte {
+		cmd := exec.Command("gzip", level, "-c")
+		cmd.Stdin = bytes.NewReader(in)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		comp := rawDeflate(t, ".gz", out)
+		return comp[:(streamEnd(t, comp)+7)/8]
+	}
+	ctx := context.Background()
+	analyze := func(comp []byte, o *Options) (*Result, []byte, []byte) {
+		var plain, side bytes.Buffer
+		res, err := AnalyzeStream(ctx, bytes.NewReader(comp), int64(len(comp)), &plain, &side, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, plain.Bytes(), side.Bytes()
+	}
+	fit, _, _ := analyze(gz("-6", text[:600<<10]), nil)
+	six := Prior{fit.Params, fit.Share}
+	one := Prior{ZlibParams(1, 0), 0}
+	for _, tt := range []struct {
+		name      string
+		comp      []byte
+		priors    []Prior
+		adapt     int
+		fromPrior bool
+	}{
+		{"same encoder", gz("-6", text[600<<10:]), []Prior{six}, 0, true},
+		{"another level", gz("-1", text[600<<10:]), []Prior{six}, 0, false},
+		{"the second fits", gz("-6", text[600<<10:]), []Prior{one, six}, 0, true},
+		{"adapt past 1", gz("-6", text[600<<10:]), []Prior{six}, 3, false},
+	} {
+		var fitted []Prior
+		res, plain, side := analyze(tt.comp, &Options{Priors: tt.priors, Adapt: tt.adapt, Fitted: func(p Prior) { fitted = append(fitted, p) }})
+		if res.FromPrior != tt.fromPrior || tt.fromPrior && res.Params != six.Params {
+			t.Errorf("%s: from prior %v (%v), want %v", tt.name, res.FromPrior, res.Params, tt.fromPrior)
+		}
+		// Offered for others exactly when fitted here, as the result has it.
+		if want := []Prior{{res.Params, res.Share}}; tt.fromPrior && len(fitted) != 0 || !tt.fromPrior && !slices.Equal(fitted, want) {
+			t.Errorf("%s: Fitted %v, want %v", tt.name, fitted, map[bool][]Prior{false: want}[tt.fromPrior])
+		}
+		var out bytes.Buffer
+		if err := RebuildStream(ctx, &res.Index, bytes.NewReader(plain), bytes.NewReader(side), &out, nil); err != nil || !bytes.Equal(out.Bytes(), tt.comp) {
+			t.Errorf("%s: rebuild: %v", tt.name, err)
+		}
+		t.Logf("%s: %d bytes of side information, share %.5f", tt.name, res.Index.Side, res.Share)
 	}
 }
