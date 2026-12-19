@@ -106,8 +106,9 @@ the zlib family's search, a near one races it on the sample.
   tokens are as predicted (a few bytes per stream), else the tokens that
   differ are coded by the zlib-family predictor. A chunk starts from the
   encoder's state rebuilt out of the 32 KiB window, which is approximate:
-  the first piece of a chunk of the newer encoder, whose scan the lost
-  history throws out of phase, costs a few KiB.
+  the newer encoder's scan, thrown out of phase by the lost history, can
+  stay so for several pieces (about 1 KiB each) until a chance
+  resynchronization.
 
 ### Why Verify
 
