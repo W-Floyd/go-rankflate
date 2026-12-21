@@ -52,8 +52,13 @@ func TestModels(t *testing.T) {
 		{"mixed", flateAt(t, pay["mixed"], 1), pay["mixed"], 1, 0, 40, 2500},
 		{"vec", flateAt(t, pay["vec"], 1), pay["vec"], 1, 0, 40, 2500},
 		{"huffman-only", flateAt(t, pay["text"], flate.HuffmanOnly), pay["text"], 1, 0, 80, 2500},
-		{"flate6", flateAt(t, pay["text"], 6), pay["text"], zlibexact.ModelZlibExact, 0, 1 << 20, 1 << 20},
 		{"flate9", flateAt(t, pay["text"], 9), pay["text"], zlibexact.ModelZlibExact, 0, 1 << 20, 1 << 20},
+	}
+	// compress/flate's own encoders for levels 2-6, at Table = level.
+	for l := 2; l <= 6; l++ {
+		for _, p := range []string{"text", "mixed"} {
+			rows = append(rows, row{fmt.Sprintf("flate%d-%s", l, p), flateAt(t, pay[p], l), pay[p], 1, l, 40, 2500})
+		}
 	}
 	if _, err := os.Stat(zlibNGLib); err == nil {
 		for _, p := range []string{"text", "mixed"} {

@@ -50,8 +50,8 @@ func (GoTableModel) Recognize(pc *core.Parsed, bound int) (core.Params, int, int
 // replay runs table family g over the start of pc, counting the tokens it
 // mispredicts; ok is false once they pass bound.
 func replay(g *goTable, pc *core.Parsed, bound int) (misses, tokens int, ok bool) {
-	e := newGoEnc(g)
-	warm(e, pc.Buf, pc.Window)
+	e := newEncoder(g)
+	warm(e, g, pc.Buf, pc.Window)
 	// The tokens' starts, from the blocks.
 	pos := pc.Window
 	actual := make(map[int]gzip.Token)
@@ -97,22 +97,22 @@ func replay(g *goTable, pc *core.Parsed, bound int) (misses, tokens int, ok bool
 // warm approximates the encoder's state at a chunk's start by running it
 // over the window: whose entries matter are those within reach, and the
 // coder codes deviations, so it need not be exact.
-func warm(e *goEnc, buf []byte, window int) {
+func warm(e pieceEncoder, g *goTable, buf []byte, window int) {
 	var sink []gzip.Token
-	for s := 0; s < window; s += e.g.BlockSize {
-		sink, _ = e.block(buf, s, min(window, s+e.g.BlockSize), sink[:0])
+	for s := 0; s < window; s += g.BlockSize {
+		sink, _ = e.block(buf, s, min(window, s+g.BlockSize), sink[:0])
 	}
 }
 
 func (GoTableModel) NewCoder(m *core.ModelState) core.BlockCoder {
 	g := &goTables[m.Params.Table]
-	c := &goCoder{m: m, g: g, enc: newGoEnc(g)}
+	c := &goCoder{m: m, g: g, enc: newEncoder(g)}
 	core.InitProbs(&c.cFull, &c.cMore[0], &c.cMore[1])
 	for i := range 2 {
 		core.InitProbs(&c.cHuff[i], &c.cExact[i], &c.cHit[i])
 	}
 	c.gPiece = core.NewGamma()
-	warm(c.enc, m.Finder.Buf, m.Pos)
+	warm(c.enc, g, m.Finder.Buf, m.Pos)
 	return c
 }
 
@@ -123,7 +123,7 @@ func (GoTableModel) NewCoder(m *core.ModelState) core.BlockCoder {
 type goCoder struct {
 	m   *core.ModelState
 	g   *goTable
-	enc *goEnc
+	enc pieceEncoder
 	hf  goHuff
 
 	pred  []gzip.Token
