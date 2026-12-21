@@ -69,9 +69,6 @@ func encodeChunk(p Params, r io.ReaderAt, pc *parsed, start int64, st *Stats, ch
 	return append(side, payload...), nil
 }
 
-// ownedEnd is the byte after the last the chunk owns.
-func (pc *parsed) ownedEnd() int64 { return (pc.endBit + int64(pc.tbits)) >> 3 }
-
 // sourceCRC checksums the stream's bytes from first to last.
 func sourceCRC(r io.ReaderAt, first, last int64) (uint32, error) {
 	buf := make([]byte, min(max(last-first, 0), 1<<20))
@@ -255,3 +252,33 @@ func emitParsed(pc *parsed, lead, leadBits uint8, size int) ([]byte, error) {
 var errChecksum = errors.New("rankflate: rebuilt bits fail the checksum")
 
 var errPlainText = errors.New("rankflate: plain text is not the chunk's")
+
+// encode codes a parsed chunk's blocks; fitting skips the headers, which
+// cost the same whatever the parameters; check is model.check.
+func encode(p Params, pc *parsed, st *Stats, fitting, check bool) ([]byte, error) {
+	c := newEncoder(nil, st)
+	m := newModel(p, c, pc.buf, pc.window)
+	defer m.release()
+	m.fitting, m.check = fitting, check
+	c.cat = catBlock
+	c.gamma(m.gCount, uint32(len(pc.blocks)))
+	pos := pc.window
+	var toks []gzip.Token
+	for k := range pc.blocks {
+		b := pc.blocks[k]
+		n := b.plainLen()
+		if pos+n > len(pc.buf) {
+			return nil, fmt.Errorf("rankflate: block %d overruns the plain text", k)
+		}
+		toks = b.expand(toks[:0], pc.buf[pos:pos+n])
+		b.tokens = toks
+		if err := m.codeBlock(&b, b.padBits); err != nil {
+			return nil, err
+		}
+		pos += n
+	}
+	if n := len(pc.blocks); n > 0 && pc.blocks[n-1].final {
+		m.codeTrailing(pc.trailing, pc.tbits)
+	}
+	return c.finish(), nil
+}

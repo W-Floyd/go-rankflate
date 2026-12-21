@@ -2,34 +2,8 @@ package rankflate
 
 import (
 	"io"
-	"slices"
 	"sort"
-
-	gzip "github.com/W-Floyd/go-rapidgzip"
 )
-
-// zlibConfig is zlib's configuration table: good_length, max_lazy,
-// nice_length and max_chain for levels 1-9.
-var zlibConfig = [10][4]int{
-	{}, {4, 4, 8, 4}, {4, 5, 16, 8}, {4, 6, 32, 32},
-	{4, 4, 16, 16}, {8, 16, 32, 32}, {8, 16, 128, 128}, {8, 32, 128, 256}, {32, 128, 258, 1024}, {32, 258, 258, 4096},
-}
-
-// ZlibParams returns the parameters emulating zlib's level 1-9 with k
-// candidates; k = 0 takes the level's max_chain.
-func ZlibParams(level, k int) Params {
-	c := zlibConfig[level]
-	if k == 0 {
-		k = c[3]
-	}
-	if level <= 3 {
-		return Params{K: k, GoodLength: c[0], NiceLength: c[2], MaxInsert: c[1], MaxDist: zlibMaxDist}
-	}
-	return Params{K: k, MaxLazy: c[1], GoodLength: c[0], NiceLength: c[2], TooFar: 4096, MaxDist: zlibMaxDist}
-}
-
-// zlibMaxDist is zlib's MAX_DIST: 32 KiB less MIN_LOOKAHEAD.
-const zlibMaxDist = windowSize - (maxMatch + minMatch + 1)
 
 // detectSample is how much plain text in Huffman blocks Detect fits on,
 // within the first maxScan bytes.
@@ -208,38 +182,6 @@ func rankSized(ps []Params, pc *parsed, keep int) ([]Params, int, error) {
 		out = append(out, s.p)
 	}
 	return out, ss[0].n, nil
-}
-
-// prefix returns the start of the chunk holding at least n bytes of plain
-// text in Huffman blocks, or all of it. It may end inside a block, whose
-// tokens it truncates: for fitting only, which skips headers.
-func (pc *parsed) prefix(n int) *parsed {
-	pos, huff := pc.window, 0
-	for k, b := range pc.blocks {
-		if b.typ == 0 {
-			pos += int(b.len)
-			continue
-		}
-		for i, t := range b.ctoks {
-			l := tokenLen(t)
-			if t&litRun != 0 && huff+l > n {
-				l = max(1, n-huff) // a run is cut where the prefix ends
-				t = litRun | gzip.Token(l)
-			}
-			pos += l
-			huff += l
-			if huff >= n && (k+1 < len(pc.blocks) || i+1 < len(b.ctoks) || t != b.ctoks[i]) {
-				v := *pc
-				cut := b
-				cut.ctoks = append(slices.Clone(b.ctoks[:i]), t)
-				cut.final, cut.end = false, -1
-				v.blocks = append(slices.Clone(pc.blocks[:k]), cut)
-				v.buf, v.tbits, v.endBit = pc.buf[:pos], 0, -1
-				return &v
-			}
-		}
-	}
-	return pc
 }
 
 // Estimate is Detect with a forecast: the side information the fitted

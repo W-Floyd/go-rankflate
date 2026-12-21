@@ -7,71 +7,6 @@ import (
 	gzip "github.com/W-Floyd/go-rapidgzip"
 )
 
-// Params are a stream's predictor settings; Detect fits them on a sample.
-type Params struct {
-	// K is how many candidates, nearest first, the predicted match is the
-	// longest of: zlib's max_chain, counting only true 3-byte matches.
-	K int
-	// MaxLazy: below this length the match one byte on is looked up, and a
-	// longer one there predicts a literal (zlib's lazy evaluation). Zero
-	// turns lazy evaluation off, as in zlib's fast levels.
-	MaxLazy int
-	// GoodLength: after a match this long the lookahead searches K/4.
-	GoodLength int
-	// NiceLength: a search stops at a match this long.
-	NiceLength int
-	// MaxInsert: zero inserts every position into the chains; otherwise
-	// the inside of a match longer than this is not inserted (zlib's fast
-	// levels), except, with zlib-ng's hash, its last position, as zlib-ng
-	// does.
-	MaxInsert int
-	// TooFar: zero, or a length-3 match farther than this is not predicted
-	// (zlib's TOO_FAR, 4096, in its lazy levels).
-	TooFar int
-	// MaxDist is the farthest match predicted: zero for 32768, zlib's
-	// MAX_DIST is 32506.
-	MaxDist int
-	// Hash selects the chains' hash: 0 zlib's, 1 zlib-ng's.
-	Hash int
-	// MinLength: zero, or a shorter match is not predicted (zlib-ng takes
-	// 4 in its fast levels).
-	MinLength int
-	// EarlyExit: 1 for zlib-ng's search below level 5, which stops at the
-	// first candidate passing its prefilter that is not longer.
-	EarlyExit int
-	// Model selects the predictor family: 0 is the zlib family above, the
-	// fields of which the other models ignore; see Model.
-	Model int
-	// Table selects a model's variant (the go-table model's encoder).
-	Table int
-}
-
-func (p Params) maxDist() int {
-	if p.MaxDist == 0 {
-		return windowSize
-	}
-	return p.MaxDist
-}
-
-func (p Params) valid() bool {
-	if p.Model != 0 {
-		m := modelByID(p.Model)
-		return m != nil && p == m.params(p.Table) && m.params(p.Table) != Params{}
-	}
-	return p.Table == 0 && p.K >= 1 && p.K <= 1<<16 && p.MaxLazy >= 0 && p.MaxLazy <= maxMatch+1 &&
-		p.GoodLength >= 0 && p.GoodLength <= maxMatch+1 && p.NiceLength >= minMatch && p.NiceLength <= maxMatch &&
-		p.MaxInsert >= 0 && p.MaxInsert <= maxMatch && p.TooFar >= 0 && p.TooFar <= windowSize &&
-		p.MaxDist >= 0 && p.MaxDist <= windowSize && (p.MaxDist == 0 || p.MaxDist >= minMatch) && p.Hash >= 0 && p.Hash <= 1 &&
-		p.MinLength >= 0 && p.MinLength <= maxMatch && p.EarlyExit >= 0 && p.EarlyExit <= 1
-}
-
-func (p Params) String() string {
-	if p.Model != 0 {
-		return fmt.Sprintf("model=%s table=%d", modelName(p.Model), p.Table)
-	}
-	return fmt.Sprintf("K=%d lazy=%d good=%d nice=%d ins=%d far=%d dist=%d hash=%d min=%d early=%d", p.K, p.MaxLazy, p.GoodLength, p.NiceLength, p.MaxInsert, p.TooFar, p.MaxDist, p.Hash, p.MinLength, p.EarlyExit)
-}
-
 // blk is a block as the model codes it: filled from a parse when encoding,
 // by the model when decoding.
 type blk struct {
@@ -232,66 +167,6 @@ func (m *model) release() {
 	if r, ok := m.tp.(interface{ release() }); ok {
 		r.release()
 	}
-}
-
-// search is the predictor's match at i among k candidates, if longer than
-// from.
-func (m *model) search(i, k, from int) (int, int, bool) {
-	var l, d int
-	ex := false
-	if m.slow {
-		l, d = m.f.bestSlow(i, k, m.pp.NiceLength, from)
-	} else {
-		l, d, ex = m.f.best(i, k, m.pp.NiceLength, from)
-	}
-	if m.pp.TooFar > 0 && l == minMatch && d > m.pp.TooFar || l < m.pp.MinLength {
-		return 0, 0, false
-	}
-	return l, d, ex
-}
-
-// predict inserts i and returns the predicted match there and the kind of
-// prediction.
-func (m *model) predict(i int) (length, dist, kind int, exhausted bool) {
-	if m.tp != nil {
-		length, dist = m.tp.lookup(i)
-		m.f.insert(i)
-		m.hashed = i + 1
-		if length < minMatch {
-			return 0, 0, kindNone, false
-		}
-		return length, dist, kindMatch, false
-	}
-	if m.cachePos == i {
-		length, dist, exhausted = m.cacheLen, m.cacheDist, m.cacheExhausted
-	} else {
-		length, dist, exhausted = m.search(i, m.pp.K, 0)
-	}
-	m.f.insert(i)
-	m.hashed = i + 1
-	m.cachePos = -1
-	if length < minMatch {
-		return 0, 0, kindNone, exhausted
-	}
-	if m.pp.MaxLazy == 0 || length >= m.pp.MaxLazy || i+1 >= len(m.f.buf) {
-		return length, dist, kindMatch, exhausted
-	}
-	k := m.pp.K
-	if length >= m.pp.GoodLength {
-		k = max(1, k>>2)
-	}
-	// As zlib, look only for a longer match: that is the best there too.
-	if l1, d1, ex1 := m.search(i+1, k, length); l1 > length {
-		m.cachePos, m.cacheLen, m.cacheDist, m.cacheExhausted = i+1, l1, d1, ex1
-		return length, dist, kindLazy, exhausted
-	}
-	return length, dist, kindMatch, exhausted
-}
-
-// catchUp inserts the positions a stored run skipped, those still in reach.
-func (m *model) catchUp() {
-	m.f.insertRun(max(m.hashed, m.pos-windowSize), m.pos)
-	m.hashed = m.pos
 }
 
 // codeBlock codes a block's type, layout and contents. padBits is a stored
