@@ -32,9 +32,10 @@ func (GoTableModel) Recognize(pc *core.Parsed, bound int) (core.Params, int, int
 	var best core.Params
 	bestMiss, bestTok := 0, 0
 	found := false
+	s := newSample(pc)
 	for ti := range goTables {
 		g := &goTables[ti]
-		misses, tokens, ok := replay(g, pc, bound)
+		misses, tokens, ok := replay(g, pc, s, bound)
 		if !ok {
 			continue
 		}
@@ -47,72 +48,120 @@ func (GoTableModel) Recognize(pc *core.Parsed, bound int) (core.Params, int, int
 	return best, bestMiss, bestTok, clean
 }
 
-// replay runs table family g over the start of pc, counting the tokens it
-// mispredicts; ok is false once they pass bound.
-func replay(g *goTable, pc *core.Parsed, bound int) (misses, tokens int, ok bool) {
-	e := newEncoder(g)
-	warm(e, g, pc.Buf, pc.Window)
-	// The tokens' starts, from the blocks.
+// sample is the start of a chunk's tokens, by position, for replays.
+type sample struct {
+	pos    []int
+	toks   []gzip.Token
+	stored [][2]int // the stored blocks' plain text, which has no tokens
+	last   int      // the end of the plain text sampled
+	lazy   bool     // the blocks could be deflateLazy's (lazyShaped)
+}
+
+func newSample(pc *core.Parsed) *sample {
+	s := &sample{last: pc.Window, lazy: lazyShaped(pc)}
 	pos := pc.Window
-	actual := make(map[int]gzip.Token)
-	last := pc.Window
 	var toks []gzip.Token
 	for _, b := range pc.Blocks {
 		if b.Typ == 0 {
+			s.stored = append(s.stored, [2]int{pos, pos + int(b.Len)})
 			pos += int(b.Len)
 			continue
 		}
 		toks = b.Expand(toks[:0], pc.Buf[pos:pos+b.PlainLen()])
 		for _, t := range toks {
-			actual[pos] = t
+			s.pos, s.toks = append(s.pos, pos), append(s.toks, t)
 			pos += core.TokenLen(t)
 		}
-		last = pos
-		if len(actual) > recognizePieces*g.BlockSize/4 {
+		s.last = pos
+		if len(s.toks) > recognizePieces*pieceBytes/4 {
 			break
 		}
 	}
+	return s
+}
+
+// replay runs table family g over the start of pc, counting the tokens it
+// mispredicts; ok is false once they pass bound. Predictions come in
+// position order, so they are compared walking s.
+func replay(g *goTable, pc *core.Parsed, s *sample, bound int) (misses, tokens int, ok bool) {
+	at, st := 0, 0
+	miss := func(p int, t gzip.Token) bool {
+		for st < len(s.stored) && s.stored[st][1] <= p {
+			st++
+		}
+		if st < len(s.stored) && s.stored[st][0] <= p {
+			return false
+		}
+		for at < len(s.pos) && s.pos[at] < p {
+			at++
+		}
+		if at == len(s.pos) || s.pos[at] != p || s.toks[at] != t {
+			misses++
+		}
+		tokens++
+		return bound >= 0 && misses > bound
+	}
+	if g.Style == 3 {
+		if !s.lazy {
+			return 0, 0, false
+		}
+		// Compared as simulated, the simulation stopping on a clear miss.
+		newLazyEnc(g.Level, pc.Buf[:s.last], pc.Window, func(p int, t gzip.Token) bool {
+			return miss(p, t) || tokens >= 2048 && misses*2 > tokens
+		})
+		return misses, tokens, !(bound >= 0 && misses > bound)
+	}
+	e := newEncoder(g, pc.Buf, pc.Window)
 	var pred []gzip.Token
-	for s, n := pc.Window, 0; s < last && n < recognizePieces; n++ {
-		end := min(last, s+g.BlockSize)
-		var m bool
-		pred, m = e.block(pc.Buf, s, end, pred[:0])
-		_ = m
-		p := s
+	for start, n := pc.Window, 0; start < s.last && n < recognizePieces; n++ {
+		end := min(s.last, start+e.size(start))
+		pred, _ = e.block(pc.Buf, start, end, pred[:0])
+		p := start
 		for _, t := range pred {
-			if a, has := actual[p]; !has || a != t {
-				misses++
-				if bound >= 0 && misses > bound {
-					return misses, tokens, false
-				}
+			if miss(p, t) {
+				return misses, tokens, false
 			}
-			tokens++
 			p += core.TokenLen(t)
 		}
-		s = end
+		start = end
 	}
 	return misses, tokens, true
 }
 
-// warm approximates the encoder's state at a chunk's start by running it
-// over the window: whose entries matter are those within reach, and the
-// coder codes deviations, so it need not be exact.
-func warm(e pieceEncoder, g *goTable, buf []byte, window int) {
-	var sink []gzip.Token
-	for s := 0; s < window; s += g.BlockSize {
-		sink, _ = e.block(buf, s, min(window, s+g.BlockSize), sink[:0])
+// lazyShaped says whether pc's blocks could be deflateLazy's, which hands
+// its writer lazyTokens at a time: a Huffman block of a multiple of them,
+// or none full. zlib's hold 16383, libdeflate's vary: this spares their
+// streams the simulation.
+func lazyShaped(pc *core.Parsed) bool {
+	total := 0
+	for _, b := range pc.Blocks {
+		if b.Typ == 0 {
+			continue
+		}
+		n := 0
+		for _, t := range b.Ctoks {
+			if t&core.LitRun != 0 {
+				n += int(t &^ core.LitRun)
+			} else {
+				n++
+			}
+		}
+		if n > 0 && n%lazyTokens == 0 {
+			return true
+		}
+		total += n
 	}
+	return total < lazyTokens
 }
 
 func (GoTableModel) NewCoder(m *core.ModelState) core.BlockCoder {
 	g := &goTables[m.Params.Table]
-	c := &goCoder{m: m, g: g, enc: newEncoder(g)}
+	c := &goCoder{m: m, g: g, enc: newEncoder(g, m.Finder.Buf, m.Pos)}
 	core.InitProbs(&c.cFull, &c.cMore[0], &c.cMore[1])
 	for i := range 2 {
 		core.InitProbs(&c.cHuff[i], &c.cExact[i], &c.cHit[i])
 	}
 	c.gPiece = core.NewGamma()
-	warm(c.enc, g, m.Finder.Buf, m.Pos)
 	return c
 }
 
@@ -157,10 +206,11 @@ func (c *goCoder) CodeBlock(b *core.Block) error {
 		// The piece's length: the encoder's block size, or what remains.
 		L := 0
 		if !cd.Dec {
-			L = c.pieceLen(b.Tokens[ti:])
+			L = c.enc.cut(b.Tokens[ti:], pos)
 		}
-		if cd.Bit(&c.cFull, core.B2i(L != c.g.BlockSize)) == 0 {
-			L = c.g.BlockSize
+		size := c.enc.size(pos)
+		if cd.Bit(&c.cFull, core.B2i(L != size)) == 0 {
+			L = size
 		} else {
 			v, ok := cd.Gamma(c.gPiece, uint32(L))
 			if !ok {
@@ -235,20 +285,6 @@ func (c *goCoder) CodeBlock(b *core.Block) error {
 			return core.ErrSide
 		}
 	}
-}
-
-// pieceLen is the plain text of the longest prefix of toks of at most a
-// block's size, whole tokens.
-func (c *goCoder) pieceLen(toks []gzip.Token) int {
-	n := 0
-	for _, t := range toks {
-		l := core.TokenLen(t)
-		if n+l > c.g.BlockSize {
-			break
-		}
-		n += l
-	}
-	return n
 }
 
 // pieceTokens is how many of toks cover l bytes of plain text.

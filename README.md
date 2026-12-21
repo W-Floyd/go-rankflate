@@ -112,18 +112,20 @@ chunk's header, a recognizer, a block coder). `Detect` first replays the
 start of the stream through each recognizer: a clean hit is taken without
 the zlib family's search, a near one races it on the sample.
 
-- **go-table** (ID 1) runs Go's compress/flate fast encoders on the plain
-  text: one table of positions, a skipping scan, blocks of 65535 input
-  bytes, and its Huffman code construction for the dynamic headers.
-  `Params.Table` picks the encoder (the `goTables` rows: the newer BestSpeed
-  and the original one), which the single-table family's parameters
-  describe. A block is coded as such pieces; a piece costs one bit when its
-  tokens are as predicted (a few bytes per stream), else the tokens that
-  differ are coded by the zlib-family predictor. A chunk starts from the
-  encoder's state rebuilt out of the 32 KiB window, which is approximate:
-  the newer encoder's scan, thrown out of phase by the lost history, can
-  stay so for several pieces (about 1 KiB each) until a chance
-  resynchronization.
+- **go-table** (ID 1) runs Go's compress/flate encoders on the plain text,
+  with its Huffman code construction for the dynamic headers.
+  `Params.Table` picks the encoder: 0 the newer BestSpeed and 1 the
+  original one (ported), 2 to 9 compress/flate's levels 2 to 9 (go1.27,
+  vendored in internal/models/gotable/goflate: levels 2-6 are
+  klauspost/compress's, so its streams fit too). The writer hands its
+  block writer pieces, 65535 input bytes at levels 1-6, 32768 tokens at
+  7-9 (simulated over the chunk at once); a block is coded as such
+  pieces, a piece costing one bit when its tokens are as predicted (a few
+  bytes per stream), else the tokens that differ are coded by the
+  zlib-family predictor. A chunk starts from the encoder's state rebuilt
+  out of the 32 KiB window, which is approximate: a fast encoder's scan,
+  thrown out of phase by the lost history, can stay so for several pieces
+  until a chance resynchronization.
 - **zlib-ng-slow** (ID 3) is zlib-ng's level 9: zlib's lazy rule and
   hash without `TOO_FAR`, over zlib-ng's `longest_match_slow`, which walks
   the chain of the match's position with the farthest head. Detect races

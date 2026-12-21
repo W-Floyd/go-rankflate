@@ -10,7 +10,7 @@ import (
 
 // goTable are the parameters of the Go compress/flate fast encoders'
 // single-table family: one candidate per hash entry, a skipping scan, and
-// blocks of at most BlockSize input bytes, each encoded on its own with the
+// blocks of at most 65535 input bytes, each encoded on its own with the
 // table kept across them.
 type goTable struct {
 	// Style 0 is the original BestSpeed encoder (hash of 4 bytes, entries
@@ -18,7 +18,8 @@ type goTable struct {
 	// the newer one (hash of Bytes bytes, two probes per step, backward
 	// extension, matches longer than 258 as several tokens); 2 is
 	// compress/flate's own encoder for Level (2-6), vendored in goflate,
-	// the other fields but BlockSize unused.
+	// the other fields unused; 3 its levels 7-9
+	// (deflateLazy), whose pieces end at 32768 tokens.
 	Style      int
 	Level      int
 	TableBits  int
@@ -26,31 +27,64 @@ type goTable struct {
 	Skip       int // log2 of the bytes scanned before the step grows
 	Every      int // style 1: the step's base
 	MaxOffset  int // farthest match
-	BlockSize  int
 	multiplier uint64
 }
 
 // goTables are the registered table-family encoders, by Params.Table.
 var goTables = []goTable{
-	{Style: 1, TableBits: 15, Bytes: 5, Skip: 5, Every: 2, MaxOffset: 1 << 15, BlockSize: 65535, multiplier: 889523592379},
-	{Style: 0, TableBits: 14, Bytes: 4, Skip: 5, Every: 1, MaxOffset: 1 << 15, BlockSize: 65535, multiplier: 0x1e35a7bd},
-	// Levels 2-6 at their own Table.
-	{Style: 2, Level: 2, BlockSize: 65535},
-	{Style: 2, Level: 3, BlockSize: 65535},
-	{Style: 2, Level: 4, BlockSize: 65535},
-	{Style: 2, Level: 5, BlockSize: 65535},
-	{Style: 2, Level: 6, BlockSize: 65535},
+	{Style: 1, TableBits: 15, Bytes: 5, Skip: 5, Every: 2, MaxOffset: 1 << 15, multiplier: 889523592379},
+	{Style: 0, TableBits: 14, Bytes: 4, Skip: 5, Every: 1, MaxOffset: 1 << 15, multiplier: 0x1e35a7bd},
+	// Levels 2-9 at their own Table.
+	{Style: 2, Level: 2},
+	{Style: 2, Level: 3},
+	{Style: 2, Level: 4},
+	{Style: 2, Level: 5},
+	{Style: 2, Level: 6},
+	{Style: 3, Level: 7},
+	{Style: 3, Level: 8},
+	{Style: 3, Level: 9},
 }
 
-// A pieceEncoder simulates an encoder on the input block buf[start:end],
-// the one after those it was given, and appends its tokens to dst.
-// matched is false when it found no match, which the writer stores.
+// A pieceEncoder simulates an encoder piece by piece: what the writer
+// hands its block writer at once.
 type pieceEncoder interface {
+	// block simulates the encoder on buf[start:end], the piece after
+	// those it was given, and appends its tokens to dst. matched is false
+	// when it found no match, which the writer stores.
 	block(buf []byte, start, end int, dst []gzip.Token) (toks []gzip.Token, matched bool)
+	// size is the plain text of the piece the encoder makes at pos.
+	size(pos int) int
+	// cut is the plain text of the first piece of toks, at pos.
+	cut(toks []gzip.Token, pos int) int
+}
+
+// pieceBytes is the fast encoders' piece: an input block of at most
+// 65535 bytes (maxStoreBlockSize).
+const pieceBytes = 65535
+
+// bytePieces are pieces of pieceBytes of input.
+type bytePieces struct{}
+
+func (bytePieces) size(int) int { return pieceBytes }
+
+// cut is the longest prefix of toks of at most pieceBytes, whole tokens.
+func (bytePieces) cut(toks []gzip.Token, _ int) int {
+	n := 0
+	for _, t := range toks {
+		l := core.TokenLen(t)
+		if n+l > pieceBytes {
+			break
+		}
+		n += l
+	}
+	return n
 }
 
 // stdEnc runs compress/flate's encoder for a level (goflate).
-type stdEnc struct{ e *goflate.Encoder }
+type stdEnc struct {
+	bytePieces
+	e *goflate.Encoder
+}
 
 func (s stdEnc) block(buf []byte, start, end int, dst []gzip.Token) ([]gzip.Token, bool) {
 	pos := start
@@ -76,17 +110,30 @@ func (g *goTable) hash(u uint64) uint32 {
 // goEnc is a table-family encoder's state: entries are positions in buf
 // plus one, zero for none.
 type goEnc struct {
+	bytePieces
 	g     *goTable
 	table []int32
 	// style 0 keeps the bytes of the entry's position.
 	val []uint32
 }
 
-func newEncoder(g *goTable) pieceEncoder {
-	if g.Style == 2 {
-		return stdEnc{goflate.NewEncoder(g.Level)}
+// newEncoder returns g's encoder at buf[window:], its state rebuilt from
+// the window before: approximately, the coder coding the deviations.
+func newEncoder(g *goTable, buf []byte, window int) pieceEncoder {
+	var e pieceEncoder
+	switch g.Style {
+	case 3:
+		return newLazyEnc(g.Level, buf, window, nil)
+	case 2:
+		e = stdEnc{e: goflate.NewEncoder(g.Level)}
+	default:
+		e = newGoEnc(g)
 	}
-	return newGoEnc(g)
+	var sink []gzip.Token
+	for s := 0; s < window; s += pieceBytes {
+		sink, _ = e.block(buf, s, min(window, s+pieceBytes), sink[:0])
+	}
+	return e
 }
 
 func newGoEnc(g *goTable) *goEnc {
