@@ -21,6 +21,12 @@ var goldenNames = []string{
 	"vec/libdeflate-gzip1", "vec/libdeflate-gzip6", "vec/libdeflate-gzip9", "vec/7zz5", "vec/flate0", "vec/flate6", "vec/flate9", "short/flate6", "empty/flate6",
 }
 
+// goldenFixtures are golden vectors from streams kept in the repository,
+// by encoders the tests cannot run: name to the stream's path.
+var goldenFixtures = map[string]string{
+	"go126.flate6": "internal/models/gotable/goflateclassic/testdata/l6.deflate",
+}
+
 const goldenChunk = 4 << 10
 
 // TestGolden holds the format to Version: side information and indexes
@@ -106,5 +112,24 @@ func writeGolden(t *testing.T, dir string) {
 	}
 	for n := range want {
 		t.Logf("no %s here (compressor not installed): its vector is not rewritten", n)
+	}
+	for name, path := range goldenFixtures {
+		comp, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		starts := blockStarts(t, comp)
+		comp = comp[:(starts[len(starts)-1]+7)/8]
+		var side bytes.Buffer
+		res, err := AnalyzeStream(ctx, bytes.NewReader(comp), int64(len(comp)), &bytes.Buffer{}, &side, &Options{ChunkSize: goldenChunk})
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := filepath.Join(dir, name)
+		for ext, b := range map[string][]byte{".deflate": comp, ".side": side.Bytes(), ".index": res.Index.Encode()} {
+			if err := os.WriteFile(base+ext, b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }

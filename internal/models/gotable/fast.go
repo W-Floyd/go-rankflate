@@ -19,7 +19,8 @@ type goTable struct {
 	// extension, matches longer than 258 as several tokens); 2 is
 	// compress/flate's own encoder for Level (2-6), vendored in goflate,
 	// the other fields unused; 3 its levels 7-9
-	// (deflateLazy), whose pieces end at 32768 tokens.
+	// (deflateLazy), whose pieces end at 32768 tokens; 4 go1.8-1.26's
+	// levels 2-9 (deflate, vendored in goflateclassic), 16384 tokens.
 	Style      int
 	Level      int
 	TableBits  int
@@ -32,8 +33,8 @@ type goTable struct {
 
 // goTables are the registered table-family encoders, by Params.Table.
 var goTables = []goTable{
-	{Style: 1, TableBits: 15, Bytes: 5, Skip: 5, Every: 2, MaxOffset: 1 << 15, multiplier: 889523592379},
-	{Style: 0, TableBits: 14, Bytes: 4, Skip: 5, Every: 1, MaxOffset: 1 << 15, multiplier: 0x1e35a7bd},
+	{Style: 1, Level: 1, TableBits: 15, Bytes: 5, Skip: 5, Every: 2, MaxOffset: 1 << 15, multiplier: 889523592379},
+	{Style: 0, Level: 1, TableBits: 14, Bytes: 4, Skip: 5, Every: 1, MaxOffset: 1 << 15, multiplier: 0x1e35a7bd},
 	// Levels 2-9 at their own Table.
 	{Style: 2, Level: 2},
 	{Style: 2, Level: 3},
@@ -43,6 +44,15 @@ var goTables = []goTable{
 	{Style: 3, Level: 7},
 	{Style: 3, Level: 8},
 	{Style: 3, Level: 9},
+	// go1.8-1.26's levels 2-9 at Table = level + 8.
+	{Style: 4, Level: 2},
+	{Style: 4, Level: 3},
+	{Style: 4, Level: 4},
+	{Style: 4, Level: 5},
+	{Style: 4, Level: 6},
+	{Style: 4, Level: 7},
+	{Style: 4, Level: 8},
+	{Style: 4, Level: 9},
 }
 
 // A pieceEncoder simulates an encoder piece by piece: what the writer
@@ -122,8 +132,8 @@ type goEnc struct {
 func newEncoder(g *goTable, buf []byte, window int) pieceEncoder {
 	var e pieceEncoder
 	switch g.Style {
-	case 3:
-		return newLazyEnc(g.Level, buf, window, nil)
+	case 3, 4:
+		return newLazyEnc(g, buf, window, nil)
 	case 2:
 		e = stdEnc{e: goflate.NewEncoder(g.Level)}
 	default:

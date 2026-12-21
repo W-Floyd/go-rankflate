@@ -53,6 +53,20 @@ func TestModels(t *testing.T) {
 		{"vec", flateAt(t, pay["vec"], 1), pay["vec"], 1, 0, 40, 2500},
 		{"huffman-only", flateAt(t, pay["text"], flate.HuffmanOnly), pay["text"], 1, 0, 80, 2500},
 	}
+	// Go 1.8-1.26's levels 2-9, at Table = level + 8: streams Go 1.26
+	// wrote (internal/models/gotable/goflateclassic/testdata).
+	classic := "internal/models/gotable/goflateclassic/testdata/"
+	in, err := os.ReadFile(classic + "in.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for l := 2; l <= 9; l++ {
+		comp, err := os.ReadFile(fmt.Sprintf("%sl%d.deflate", classic, l))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, row{fmt.Sprintf("go1.26-flate%d", l), comp, in, 1, l + 8, 40, 2500})
+	}
 	// compress/flate's own encoders for levels 2-9, at Table = level.
 	for l := 2; l <= 9; l++ {
 		for _, p := range []string{"text", "mixed"} {

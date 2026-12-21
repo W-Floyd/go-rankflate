@@ -115,11 +115,14 @@ the zlib family's search, a near one races it on the sample.
 - **go-table** (ID 1) runs Go's compress/flate encoders on the plain text,
   with its Huffman code construction for the dynamic headers.
   `Params.Table` picks the encoder: 0 the newer BestSpeed and 1 the
-  original one (ported), 2 to 9 compress/flate's levels 2 to 9 (go1.27,
-  vendored in internal/models/gotable/goflate: levels 2-6 are
-  klauspost/compress's, so its streams fit too). The writer hands its
-  block writer pieces, 65535 input bytes at levels 1-6, 32768 tokens at
-  7-9 (simulated over the chunk at once); a block is coded as such
+  original one (ported), 2 to 9 compress/flate's levels 2 to 9 as of
+  go1.27 (vendored in internal/models/gotable/goflate: levels 2-6 are
+  klauspost/compress's, so its streams fit too), 10 to 17 its levels 2 to
+  9 as go1.8 to go1.26 wrote them (vendored in goflateclassic). `go
+  generate` re-vendors them from the toolchains their packages pin. The
+  writer hands its block writer pieces, 65535 input bytes at go1.27's
+  levels 1-6, 32768 tokens at its 7-9 and 16384 at go1.8-1.26's 2-9 (the
+  last two simulated over the chunk at once); a block is coded as such
   pieces, a piece costing one bit when its tokens are as predicted (a few
   bytes per stream), else the tokens that differ are coded by the
   zlib-family predictor. A chunk starts from the encoder's state rebuilt

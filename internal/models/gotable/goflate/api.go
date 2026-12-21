@@ -5,7 +5,7 @@
 // package's own.
 package goflate
 
-//go:generate go run ./gen
+//go:generate go run ./gen -profile fast -toolchain go1.27.4
 
 // shortBlock: an input block shorter than this gets no tokens, only a
 // count (every level's minNonLiteralBlockSize).

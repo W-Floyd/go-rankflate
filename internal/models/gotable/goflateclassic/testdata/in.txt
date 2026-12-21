@@ -1,0 +1,2652 @@
+# Home Assistant Power Station Interface
+
+![ESP-FBot Image](https://raw.githubusercontent.com/Ylianst/ESP-FBot/refs/heads/main/docs/images/main.png)
+
+This is a HomeAssistant, ESP-Home custom component for locally monitoring and controlling battery systems via Bluetooth. Should work with the following batteries:
+
+ - [FOSSiBOT F3600 Pro](https://www.fossibot.com/products/fossibot-f3600-pro), [FOSSiBOT F2400](https://www.fossibot.com/products/fossibot-f2400)
+ - [SYDPOWER N052](https://www.sydpower.com/product/n052?id=665461cb8b0da4a4e43e4609), [SYDPOWER N066](https://www.sydpower.com/product/detail?id=665462e4a7c432936b1b583d)
+ - [AFERIY P210](https://www.aferiy.com/products/aferiy-p210-portable-power-station-2400w-2048wh), [AFERIY P310](https://www.aferiy.com/products/aferiy-p310-portable-power-station-3300w-3840wh)
+ - [ABOK Power Ark3600](https://abokpower.com/all-products/portable-power-station-3600/) (Probalby works, but not tested)
+ 
+Basically, any power station that works with the "BrightEMS" application. You normally manage these batteries thru a cloud service, which is not ideal in outage situations. Instead, you can get fast local management by loading this ESP-Home component on a small device near the battery. The device will communicate to the battery using Bluetooth and relay the data locally using WIFI to Home Assistant.
+
+## Features
+
+- **Battery Monitoring**: Real-time battery state of charge (%), remaining capacity (kWh), and time remaining
+- **Power Monitoring**: Track input power, output power, system consumption, and total power flow
+- **Output Control**: Switch USB ports, DC outputs, AC inverter, and light on/off
+- **Home Assistant Integration**: All sensors and controls automatically discovered in Home Assistant
+- **Auto-reconnect**: Handles BLE disconnections and automatically reconnects
+
+## Requirements
+
+- A compatible battery that makes use of the "BrightEMS" application. You do not need to pair the battery to WIFI.
+- You need [Home Assistant](https://www.home-assistant.io/) installed with the [ESP-Home](https://esphome.io/) add-in.
+- I suggest the [M5Stack ATOM Light](https://shop.m5stack.com/products/atom-lite-esp32-development-kit) device, but most ESP32 devices (ESP32-WROOM, ESP32-DevKit, etc.) will do.
+- The ESP32 device will need to be within range of the battery (typically 10-30 feet)
+
+## Getting the MAC address
+
+You will need to get the Bluetooth LE MAC address of your battery. Search for a Bluetooth LE device that starts with the name "FOSSIBOT" or "POWER".
+
+- On Windows, use [BluetoothLEView](https://www.nirsoft.net/utils/bluetooth_low_energy_scanner.html)
+
+The MAC address will look like "A1:B2:C3:D4:E5:F6".
+
+## Installation
+
+Assuming you have Home Assistant and ESP-Home installed and know how to use it.
+
+1. Use the example configuration below as a starting point.
+2. Update WiFi credentials, API encryption key and Battery MAC address.
+3. Flash to your ESP32 device.
+
+## Configuration
+
+Here is a ESP-Home configuration you can use. Make sure to put your own API and OTA keys and fill in the Bluetooth LE MAC address of your power station. 
+
+<details>
+<summary>Sample ESP-Home configuration file</summary>
+
+```yaml
+esphome:
+  name: bigbattery
+  friendly_name: Big Battery
+  comment: "AFERIY 3840Wh Portable Power Station"
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+# Enable Home Assistant API
+api:
+  encryption:
+    key: "(PLACE YOU KEY HERE)"
+
+ota:
+  - platform: esphome
+    password: "(PLACE YOU KEY HERE)"
+
+# This assumed you put your WIFI SSID and passing in the secrets file
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+# Enable logging
+logger:
+  level: WARN
+
+# Load external component from local path
+external_components:
+  - source: github://ylianst/esp-fbot
+    refresh: 10s
+
+# BLE Client configuration
+ble_client:
+  - mac_address: "AA:BB:CC:DD:EE:FF"  # Replace with your Fossibot MAC address
+
+# Configure the Fbot component. This component will inherit the ble_client above.
+fbot:
+  id: my_fbot
+  polling_interval: 5s              # Status data (default: 2s)
+  settings_polling_interval: 30s    # Holding registers (default: 60s)
+  poll_timeout: 15s                 # Time to wait for response (default 15s)
+  max_poll_failures: 5              # Failures before disconnect (default 3)
+
+# Binary sensors for connection and output states
+binary_sensor:
+  - platform: fbot
+    fbot_id: my_fbot
+    connected:
+      name: "Connected"
+    # Optional sensors to indicate if the extra batteries 1 is connected
+    battery_connected_s1:
+      name: "Connected S1"
+    # Optional sensors to indicate if the extra batteries 2 is connected
+    battery_connected_s2:
+      name: "Connected S2"
+    usb_active:
+      name: "USB Active"
+    dc_active:
+      name: "DC Active"
+    ac_active:
+      name: "AC Inverter Active"
+    light_active:
+      name: "Light Active"
+
+# Sensors for battery and power readings
+sensor:
+  - platform: fbot
+    fbot_id: my_fbot
+    battery_level:
+      name: "Battery"
+      id: battery_percent
+    # Optional sensors for the state of charge of extra battery 1
+    battery_s1_level:
+      name: "Battery S1"
+      id: battery_percent_s1
+    # Optional sensors for the state of charge of extra battery 2
+    battery_s2_level:
+      name: "Battery S2"
+      id: battery_percent_s2
+    ac_input_power:
+      name: "AC Input Power"
+      id: ac_input_watts
+    dc_input_power:
+      name: "DC Input Power"
+      id: dc_input_watts
+    input_power:
+      name: "Total Input Power"
+      id: input_watts
+    output_power:
+      name: "Output Power"
+      id: output_watts
+    system_power:
+      name: "System Power"
+      id: system_watts
+    total_power:
+      name: "Total Output Power"
+      id: total_watts
+    remaining_time:
+      name: "Remaining Minutes"
+      id: remaining_minutes
+    ac_out_voltage:
+      name: "AC Output Voltage"
+    ac_out_frequency:
+      name: "AC Output Frequency"
+    ac_in_frequency:
+      name: "AC Input Frequency"
+    time_to_full:
+      name: "Time to Full Charge"
+    # Optional sensors for charge/discharge thresholds
+    threshold_charge:
+      name: "Charge Threshold"
+      id: threshold_charge
+    threshold_discharge:
+      name: "Discharge Threshold"
+      id: threshold_discharge
+    charge_level:
+      name: "Charge Level"
+    usb_a1_power:
+      name: "USB-A1 Power"
+    usb_a2_power:
+      name: "USB-A2 Power"
+    usb_c1_power:
+      name: "USB-C1 Power"
+    usb_c2_power:
+      name: "USB-C2 Power"
+    usb_c3_power:
+      name: "USB-C3 Power"
+    usb_c4_power:
+      name: "USB-C4 Power"
+  # Convert remaining time from minutes to hours
+  - platform: template
+    name: "Remaining Hours"
+    lambda: |-
+      if (id(remaining_minutes).has_state()) {
+        return id(remaining_minutes).state / 60.0;
+      }
+      return 0.0;
+    unit_of_measurement: "h"
+    accuracy_decimals: 1
+    device_class: duration
+    state_class: measurement
+    update_interval: 5s
+  # Net power (positive = charging, negative = discharging)
+  - platform: template
+    name: "Net Charging Power"
+    lambda: |-
+      if (id(input_watts).has_state() && id(output_watts).has_state()) {
+        return id(input_watts).state - id(output_watts).state;
+      }
+      return 0.0;
+    unit_of_measurement: "W"
+    accuracy_decimals: 0
+    device_class: power
+    state_class: measurement
+    update_interval: 5s
+
+# Switches to control outputs
+switch:
+  - platform: fbot
+    fbot_id: my_fbot
+    key_sound:
+      name: "Key Sound"
+      id: keysound_switch
+    usb:
+      name: "USB Output"
+      id: usb_switch
+    dc:
+      name: "DC Output"
+      id: dc_switch
+    ac:
+      name: "AC Inverter"
+      id: ac_switch
+    light:
+      name: "Light"
+      id: light_switch
+    ac_silent:
+      name: "AC Silent Charging"
+      id: ac_silent_switch
+
+# Number controls for charge/discharge thresholds
+number:
+  - platform: fbot
+    fbot_id: my_fbot
+    # Charge threshold: stop charging when battery reaches this level (10-100%)
+    threshold_charge:
+      name: "Charge Max"
+      min_value: 10
+      max_value: 100
+      step: 1
+    # Discharge threshold: stop discharging when battery reaches this level (0-50%)
+    threshold_discharge:
+      name: "Discharge Min"
+      min_value: 0
+      max_value: 50
+      step: 1
+
+select:
+  - platform: fbot
+    fbot_id: my_fbot
+    light_mode:
+      name: "Light Mode"
+    ac_charge_limit:
+      name: "AC Charge Limit"
+      options:
+        - "300W"
+        - "500W"
+        - "700W"
+        - "900W"
+        - "1100W"
+```
+
+</details>
+
+## Battery Factory Reset
+
+If this integration works for you and want to remove your battery WIFI connection to the cloud, you can do a factory reset of the battery. Press and hold the `DC button`, `light button` and `USB button` simultaneously for about 5 seconds. You will hear a beep.
+
+One known issue is that when not associated to any WIFI, the power station will show up as it's own access point with the name "ESP_xxxxxx".
+
+## Battery Internals
+
+If you are interested how the battery works internally, I opened one up and [you can see here my research so far](https://github.com/Ylianst/ESP-FBot/tree/main/internals). Obviously, please don't open up your power station unless you know what you are doing, there is a lot of power and so, some danger involved.
+
+## Extras
+
+- [M5 ATOM Extras](https://github.com/Ylianst/ESP-FBot/blob/main/docs/m5atom-extras.md) - If you are using the M5 ATOM Light as you ESP32 device, check this out.
+- [M5StickC PLUS2 Extras](https://github.com/Ylianst/ESP-FBot/blob/main/docs/m5stick-extras.md) - If you are using the M5StickC PLUS2 as you ESP32 device, check this out.
+# M5Atom Extras
+
+![M5Atom Button Image](https://raw.githubusercontent.com/Ylianst/ESP-FBot/refs/heads/main/docs/images/atom-button.png)
+
+If you happen to be using a [M5Stack ATOM Light](https://shop.m5stack.com/products/atom-lite-esp32-development-kit) as your ESP32 device, there is an extra fun trick you can add to make this integration even more useful. There is a button on the ATOM you can configure to toggle one of the functions on the battery and this will work even of Home Assistant is offline. With this configuration, the M5Atom will also act as a bride for Home Assistant to read the power station's state over WIFI.
+
+## Button Configuration
+
+Add the following configuration to the `binary_sensor` section of your YAML file. This will enable the button and connect it to the `light_switch`on the battery.
+
+```yaml
+# Binary sensors for connection and output states
+binary_sensor:
+  - platform: gpio
+    pin:
+      number: 39
+      inverted: true
+    name: M5Atom Button
+    on_press:
+      then:
+      - switch.toggle: light_switch
+```
+
+Instead of `light_switch` the other possible values are `switch.toggle` are `usb_switch`, `dc_switch` and `ac_switch`.
+
+Nice way to control your battery from a short distance. See a [full example configuration of this here](https://github.com/Ylianst/ESP-FBot/blob/main/docs/example-m5atom-button.yaml).
+
+## Light Configuration
+
+You can also use the RGB LED light on the ATOM light to show the state of the battery. To get started, add this new section:
+
+```yaml
+# RGB LED on M5 ATOM (Pin 27, WS2812B)
+light:
+  - platform: esp32_rmt_led_strip
+    chipset: WS2812
+    pin: 27
+    num_leds: 1
+    rgb_order: GRB
+    rmt_channel: 0
+    id: status_led
+    name: "M5Atom Status LED"
+    default_transition_length: 0.5s
+    restore_mode: ALWAYS_ON
+    effects:
+      - pulse:
+          name: "Pulse"
+          transition_length: 1s
+          update_interval: 1s
+```
+
+
+### Light Showing State of Charge
+
+Now that you have control over the light we can make it do things. In this first example, we will have it change color based on the state of change of the battery. Change the battery level sensor to this:
+
+```yaml
+sensor:
+  - platform: fbot
+    fbot_id: my_fbot
+    battery_level:
+      name: "Battery"
+      id: battery_percent
+      on_value:
+        then:
+          - if:
+              condition:
+                lambda: 'return x > 30;'
+              then:
+                - light.turn_on:
+                    id: status_led
+                    red: 0%
+                    green: 100%
+                    blue: 0%
+                    brightness: 50%
+          - if:
+              condition:
+                lambda: 'return x > 15 && x <= 30;'
+              then:
+                - light.turn_on:
+                    id: status_led
+                    red: 100%
+                    green: 100%
+                    blue: 0%
+                    brightness: 50%
+          - if:
+              condition:
+                lambda: 'return x <= 15;'
+              then:
+                - light.turn_on:
+                    id: status_led
+                    red: 100%
+                    green: 0%
+                    blue: 0%
+                    brightness: 50%
+```
+
+This will change the color to green at over 30%, yellow at more than 15% and red at 15% or lower. You can also change the connected battery sensor to this:
+
+```yaml
+binary_sensor:
+  - platform: fbot
+    fbot_id: my_fbot
+    connected:
+      name: "Connected"
+      on_state:
+        then:
+          - if:
+              condition:
+                binary_sensor.is_off: connected
+              then:
+                - light.turn_off: status_led
+```
+
+This way, if the ATOM light disconnects from the battery, the light will turn off. See a [full example configuration of this here](https://github.com/Ylianst/ESP-FBot/blob/main/docs/example-m5atom-light-soc.yaml).
+
+### Light Showing State of Switch
+
+As an alternative to showing the state of charge, in this example we are going to only turn the light on and green when the AC inverter is enabled. In the `ac_active` section, all the `on_state` text here.
+
+```yaml
+    ac_active:
+      name: "AC Inverter Active"
+      on_state:
+        then:
+          - if:
+              condition:
+                binary_sensor.is_on: ac_active
+              then:
+                - light.turn_on:
+                    id: status_led
+                    red: 0%
+                    green: 100%
+                    blue: 0%
+                    brightness: 50%
+              else:
+                - light.turn_off: status_led
+```
+
+There is also a [full example configuration of this here](https://github.com/Ylianst/ESP-FBot/blob/main/docs/example-m5atom-light-switch.yaml). You can combine this with the use of the button above to toggle the AC inverter. You can also change this code a bit to show the state of the other switches if you like.
+
+## Full Configuration
+
+Since I have a M5 ATOM Light, here is the [configuration I use](https://github.com/Ylianst/ESP-FBot/blob/main/docs/example-m5atom-full.yaml).
+
+- The button with toggle the light on the battery.
+- The RGB light will be white if it can't connect to the battery.
+- The RGB light will be off normally, but on when the AC inverter is active.
+- When the AC inverter is active, the color of the light will show state of change (Green over 30%, Yellow over 15%, Red at 15% or under).
+
+This seems a resonable configuration and you it's pretty easy to change it as you want.
+# M5StickC PLUS2 Extras
+
+![M5Atom Button Image](https://raw.githubusercontent.com/Ylianst/ESP-FBot/refs/heads/main/docs/images/m5stick-2.png)
+
+If you happen to be using a [M5StickC PLUS2 ESP32 Mini](https://shop.m5stack.com/products/m5stickc-plus2-esp32-mini-iot-development-kit) as your ESP32 device, here is a sample ESPHome configuration file that will display the battery state, net power input/output and what is active (AC, DC, USB, Light). I also made the device's speaker act as a remote buzzer in Home Assistant and you can also control the red LED of the device. With this configuration, the M5StickC will also act as a bride for Home Assistant to read the power station's state over WIFI.
+
+```yaml
+esphome:
+  name: yellow
+  friendly_name: Yellow Device
+  comment: "M5StickC PLUS2 ESP32 Mini"
+  platformio_options:
+    upload_speed: 115200
+
+esp32:
+  board: m5stick-c
+  variant: esp32
+  framework:
+    type: esp-idf
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+logger:
+  level: WARN
+#  level: DEBUG
+  logs:
+    component: ERROR  # Attempt to suppress strapping pin warnings
+
+api:
+  encryption:
+    key: "XXXXXXXXXXXXXXXXXX"
+
+ota:
+  - platform: esphome
+    password: "XXXXXXXXXXXXXXXXXX"
+
+light:
+  - platform: monochromatic
+    output: builtin_led
+    name: "M5 Red LED"
+    id: led1
+  - platform: monochromatic
+    output: backlight
+    name: Backlight
+    id: display_bl
+
+output:
+  - platform: ledc
+    pin: GPIO19
+    id: builtin_led
+  - platform: ledc
+    pin: 2
+    inverted: true
+    id: buzzer
+  - platform: ledc
+    pin: 27
+    inverted: false
+    id: backlight
+
+spi:
+  clk_pin: GPIO13
+  mosi_pin: GPIO15
+
+font:
+  - file: "gfonts://Roboto"
+    id: roboto_large
+    size: 24
+  - file: "gfonts://Roboto"
+    id: roboto_medium
+    size: 18
+  - file: "gfonts://Roboto"
+    id: roboto_small
+    size: 14
+
+color:
+  - id: my_black
+    red: 0%
+    green: 0%
+    blue: 0%
+  - id: my_white
+    red: 100%
+    green: 100%
+    blue: 100%
+  - id: my_green
+    red: 0%
+    green: 100%
+    blue: 0%
+  - id: my_red
+    red: 100%
+    green: 0%
+    blue: 0%
+  - id: my_yellow
+    red: 100%
+    green: 100%
+    blue: 0%
+
+# 1.14 inch, 135*240 Colorful TFT LCD, ST7789v2
+display:
+  - platform: st7789v
+    id: power_station_display
+    model: TTGO TDisplay 135x240
+    cs_pin: GPIO5
+    dc_pin: GPIO14
+    reset_pin: GPIO12
+    rotation: 270
+    update_interval: never
+    lambda: |-
+      // Check if connected to power station
+      if (!id(connected).state) {
+        // Not connected - show searching message (centered vertically and horizontally)
+        it.filled_rectangle(0, 0, 240, 135, id(my_black));
+        it.print(120, 55, id(roboto_medium), id(my_white), TextAlign::CENTER, "Searching for");
+        it.print(120, 78, id(roboto_medium), id(my_white), TextAlign::CENTER, "Power Station...");
+      } else {
+        // Connected - show power station data
+        it.filled_rectangle(0, 0, 240, 135, id(my_black));
+        
+        // Display battery percentage (top section)
+        if (id(battery_percent).has_state()) {
+          char battery_text[32];
+          snprintf(battery_text, sizeof(battery_text), "Battery: %.0f%%", id(battery_percent).state);
+          it.print(120, 20, id(roboto_large), id(my_white), TextAlign::TOP_CENTER, battery_text);
+        }
+        
+        // Calculate and display net power (charging/discharging)
+        if (id(input_watts).has_state() && id(output_watts).has_state()) {
+          float net_power = id(input_watts).state - id(output_watts).state;
+          char power_text[32];
+          auto power_color = id(my_white);
+          
+          if (net_power > 5) {
+            // Charging (net positive power)
+            snprintf(power_text, sizeof(power_text), "Net: +%.0fW", net_power);
+            power_color = id(my_green);
+          } else if (net_power < -5) {
+            // Discharging (net negative power)
+            snprintf(power_text, sizeof(power_text), "Net: %.0fW", net_power);
+            power_color = id(my_red);
+          } else {
+            // Idle (near zero)
+            snprintf(power_text, sizeof(power_text), "Net: %.0fW", net_power);
+            power_color = id(my_yellow);
+          }
+          
+          it.print(120, 55, id(roboto_medium), power_color, TextAlign::TOP_CENTER, power_text);
+        }
+        
+        // Build active outputs string
+        std::string active_outputs;
+        bool any_active = false;
+        
+        if (id(ac_active).state) {
+          if (!any_active) {
+            active_outputs = "Active: AC";
+          } else {
+            active_outputs += ", AC";
+          }
+          any_active = true;
+        }
+        if (id(dc_active).state) {
+          if (!any_active) {
+            active_outputs = "Active: DC";
+          } else {
+            active_outputs += ", DC";
+          }
+          any_active = true;
+        }
+        if (id(usb_active).state) {
+          if (!any_active) {
+            active_outputs = "Active: USB";
+          } else {
+            active_outputs += ", USB";
+          }
+          any_active = true;
+        }
+        if (id(light_active).state) {
+          if (!any_active) {
+            active_outputs = "Active: Light";
+          } else {
+            active_outputs += ", Light";
+          }
+          any_active = true;
+        }
+        
+        if (!any_active) {
+          active_outputs = "Nothing Active";
+        }
+        
+        // Display active outputs (bottom section)
+        it.print(120, 95, id(roboto_small), id(my_white), TextAlign::TOP_CENTER, active_outputs.c_str());
+      }
+
+# Script to update display
+script:
+  - id: update_display
+    then:
+      - component.update: power_station_display
+  - id: turn_off_backlight_delayed
+    then:
+      - delay: 20s
+      - light.turn_off: display_bl
+
+# Load external component from local path
+external_components:
+  - source: github://ylianst/esp-fbot
+    refresh: 10s
+
+# BLE Client configuration
+ble_client:
+  - mac_address: "A8:46:74:41:4C:42"  # Replace with your Fossibot MAC address
+    id: ble_client_1
+
+# Configure the Fbot component. This component will inherit the ble_client above.
+fbot:
+  id: my_fbot
+  ble_client_id: ble_client_1
+  polling_interval: 5s              # Status data (default: 2s)
+  settings_polling_interval: 30s    # Holding registers (default: 60s)
+
+# Binary sensors for connection and output states
+binary_sensor:
+  - platform: fbot
+    fbot_id: my_fbot
+    connected:
+      name: "Connected"
+      id: connected
+      on_state:
+        then:
+          # When connection state changes, update the LED
+          - script.execute: update_display
+    # Optional sensors to indicate if the extra batteries 1 is connected
+    #battery_connected_s1:
+    #  name: "Connected S1"
+    # Optional sensors to indicate if the extra batteries 2 is connected
+    #battery_connected_s2:
+    #  name: "Connected S2"
+    usb_active:
+      internal: true
+      name: "USB Active"
+      id: usb_active
+      on_state:
+        then:
+          - script.execute: update_display
+    dc_active:
+      internal: true
+      name: "DC Active"
+      id: dc_active
+      on_state:
+        then:
+          - script.execute: update_display
+    ac_active:
+      internal: true
+      name: "AC Inverter Active"
+      id: ac_active
+      on_state:
+        then:
+          - script.execute: update_display
+    light_active:
+      internal: true
+      name: "Light Active"
+      id: light_active
+      on_state:
+        then:
+          - script.execute: update_display
+  # Top Button
+  - platform: gpio
+    pin:
+      number: GPIO37
+      inverted: true
+    name: Button A
+    on_press:
+      then:
+        # Turn on backlight and stop any running delayed turn-off script
+        - script.stop: turn_off_backlight_delayed
+        - light.turn_on: display_bl
+    on_release:
+      then:
+        # Start the delayed turn-off timer (resets if already running)
+        - script.execute: turn_off_backlight_delayed
+  # Side Button
+  - platform: gpio
+    pin:
+      number: GPIO39
+      inverted: true
+    name: Button B
+    on_press:
+      then:
+        # Toggle the power station light
+        - switch.toggle: light_switch
+
+# Sensors for battery and power readings
+sensor:
+  - platform: fbot
+    fbot_id: my_fbot
+    battery_level:
+      name: "Battery"
+      id: battery_percent
+      on_value:
+        then:
+          # When battery level changes, update the display
+          - script.execute: update_display
+    ac_input_power:
+      name: "AC Input Power"
+      id: ac_input_watts
+    dc_input_power:
+      name: "DC Input Power"
+      id: dc_input_watts
+    input_power:
+      name: "Total Input Power"
+      id: input_watts
+    output_power:
+      name: "Output Power"
+      id: output_watts
+    system_power:
+      name: "System Power"
+      id: system_watts
+    total_power:
+      name: "Total Power"
+      id: total_watts
+    remaining_time:
+      internal: true
+      name: "Remaining Minutes"
+      id: remaining_minutes
+    # Optional sensors for charge/discharge thresholds
+    threshold_charge:
+      name: "Charge Threshold"
+      id: threshold_charge
+    threshold_discharge:
+      name: "Discharge Threshold"
+      id: threshold_discharge
+    charge_level:
+      name: "Charge Level"
+  # Convert remaining time from minutes to hours
+  - platform: template
+    name: "Remaining Hours"
+    lambda: |-
+      if (id(remaining_minutes).has_state()) {
+        return id(remaining_minutes).state / 60.0;
+      }
+      return 0.0;
+    unit_of_measurement: "h"
+    accuracy_decimals: 1
+    device_class: duration
+    state_class: measurement
+    update_interval: 5s
+  # Net power (positive = charging, negative = discharging)
+  - platform: template
+    name: "Net Power"
+    lambda: |-
+      if (id(input_watts).has_state() && id(output_watts).has_state()) {
+        return id(input_watts).state - id(output_watts).state;
+      }
+      return 0.0;
+    unit_of_measurement: "W"
+    accuracy_decimals: 0
+    device_class: power
+    state_class: measurement
+    update_interval: 5s
+  - platform: adc
+    pin: GPIO38
+    attenuation: 12db
+    name: "M5 Battery Voltage"
+    id: battery_voltage
+    update_interval: 30s
+    unit_of_measurement: "V"
+    filters:
+      - multiply: 2.0
+      # Optional: Add a sliding window to smooth out jumpy readings
+      - sliding_window_moving_average:
+          window_size: 5
+          send_every: 1
+  - platform: template
+    name: "M5 Battery Level"
+    id: battery_level
+    device_class: battery
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: |-
+      if (id(battery_voltage).has_state()) {
+        float vol = id(battery_voltage).state;
+        // Adjusted for your 4.28V reading
+        float percentage = (vol - 3.2) / (4.2 - 3.2) * 100.0;
+        
+        if (percentage > 100.0) return 100.0;
+        if (percentage < 0.0) return 0.0;
+        return percentage;
+      }
+      return {}; // Wait for a valid voltage
+
+# Switches to control outputs
+switch:
+  - platform: fbot
+    fbot_id: my_fbot
+    usb:
+      name: "USB Output"
+      id: usb_switch
+    dc:
+      name: "DC Output"
+      id: dc_switch
+    ac:
+      name: "AC Inverter"
+      id: ac_switch
+    light:
+      name: "Light"
+      id: light_switch
+    ac_silent:
+      name: "AC Silent Charging"
+      id: ac_silent_switch
+  - platform: template
+    name: "Remote Buzzer"
+    id: remote_buzzer
+    icon: "mdi:bullhorn"
+    turn_on_action:
+      - output.turn_on: buzzer
+      - output.ledc.set_frequency:
+          id: buzzer
+          frequency: "1000Hz"
+      - output.set_level:
+          id: buzzer
+          level: "50%"
+    turn_off_action:
+      - output.turn_off: buzzer
+
+# Number controls for charge/discharge thresholds
+number:
+  - platform: fbot
+    fbot_id: my_fbot
+    # Charge threshold: stop charging when battery reaches this level (60-100%)
+    threshold_charge:
+      name: "Charge Max"
+      min_value: 10
+      max_value: 100
+      step: 1
+    # Discharge threshold: stop discharging when battery reaches this level (0-50%)
+    threshold_discharge:
+      name: "Discharge Min"
+      min_value: 0
+      max_value: 50
+      step: 1
+
+```
+# Power Station Internals
+
+I have a AFERIY P310 that is stuck in a reboot loop, likely because a bad setting was sent to the device using Bluetooth. This is a really sad thing about these devices, anyone with a cellphone in proximity of this battery could, without any authentication, send a bad command to the battery to cause it to go into a reboot loop basically bricking it. On this page, we will be taking a look at the internals of the device and how it works.
+
+## Opening the Battery
+
+Obviously, this is a battery with a lot of power and a huge inverter so, be super careful when doing this. The first step to to remove the top of the device. There are a set of rubber plugs and two rubber strips that are easy to remove. After that, remove all of the screws and take off the top of the device. I then you can removed the sides but this may not be needed because depending on what you do, you may have access to the pins you want to monitor. The sides are a bit more difficult to remove as there are healed at two snap-in locations at the bottom. Once you know these locations it's easier to un-snap and pull up. There is the battery with the top and sides removed.
+
+<img src="images/battery-opened.jpeg" alt="AFERIY P310 Opened up" width="400"/>
+
+I kept a small bag with all of the screws. Luckly it's very clear what goes where. If you take your voltmeter out and test around, you will see there are two bars that are exposed with 48v on them. So again, be super careful if you do this. In my case, I then took the front motherboard out.
+
+## Looking at the Motherboard
+
+There is while glue used to make sure nothing gets disconnected during transport which is easy to remove. You have to disconnect 3 white connectors and 1 power connection from the main board. All the connectors are a bit different so, it's not possible to put them back incorrectly which is nice. Here is a picture of the main board:
+
+<img src="images/board-top.jpeg" alt="AFERIY P310 Motherboard Image" width="400"/>
+
+I have [other pictures of the motherboard here](https://github.com/Ylianst/ESP-FBot/tree/main/internals/boardimages). At the bottom of the board, I see the following indication:
+
+<img src="images/board-number.png" alt="AFERIY P310 Board Indication" width="400"/>
+
+It says "SYD-N051-DC-V1.5" on the first line and "20230915" on the second line. You can immidiately see that this is a board from [Shenzhen SYD Network Technology Co. Ltd.](https://sydpower.com/) and on their web site there is a range of power stations that you can get and brand anyway you like. This is the original source of the battery with AFERIY and others re-branding it.
+
+It looks like the board is run by an ARM Cortex processor, but you can see that they took extra care to black out all of the chips so to make them more difficult to identify. On the top left is the typical ARM debug port with 4 connectors (3.3v, GND, SWCLK, SWDIO on the J13 connector).
+
+<img src="images/board-debug-port.png" alt="AFERIY P310 Board Debug Port" width="400"/>
+
+Here is a IA guess at where the two main chips on the board are:
+
+- U11, GD32F303 series microcontroller (likely a GD32F303RBT6).
+- U14, GD32F130 series microcontroller (likely a GD32F130G6 in a 28-pin SOP package).
+
+This is typically a Serial Wire Debug (SWD) for ARM Cortex processors. It's typically used to flash and debug the ARM processor. On the top right of the motherboard is the ESP32 chip that does WIFI and Bluetooth. The 2.4Ghz antenna is the small wiggle in the black area.
+
+<img src="images/board-esp32.jpeg" alt="AFERIY P310 ESP32" width="400"/>
+
+This is a `ESP32-C3-MINI-1 M4N4`, you can find the [documentation for this chip here](https://documentation.espressif.com/esp32-c3-mini-1_datasheet_en.pdf). Going with a voltmeter and just testing the pins along with looking at the location of the pins on the ESP32-C3-MINI-1, I think this are the pin connections for the ESP32:
+
+```
+    Ground *   * Ground
+      3.3v *   * Ground
+    Ground *   * Ground
+EN (Reset) *   * 21 UART TX   <-- ESP32 to ARM
+    Ground *   * 20 UART RX   <-- ARM to ESP32
+```
+
+While there are 10 pins connects to the ESP32, there are only really 5: Ground, 3.3v, Enable, TX and RX.
+
+## ARM to ESP32 Communication
+
+I put the motherboard back into the battery and used a [cheap 10$ USB logic analyser](https://www.amazon.com/dp/B0CHZ13R6D) to spy on the communication between the ARM and ESP32 using software called [PulseView](https://sigrok.org/wiki/PulseView). With one hand, I pushed the channel 4 and 5 of the logic analyser wires to the UART RX and TX, started the PluseView recording and powered on the battery. It's crazy that it worked, but it did. You can then easily decode the messages between both chips.
+
+<img src="images/pulseview01.png" alt="PulseView Decoding" width="600"/>
+
+You can find my [PulseView capture files from the boot looping battery here](https://github.com/Ylianst/ESP-FBot/tree/main/internals/pulseview). "Capture001" was my first succesful capture of both TX and RX pins at a sampling rate that is way too high since I did not know what I would except. D4 is from the ARM to the ESP32, and D5 are the responses from the ESP32. "Capture003" has both traffic directions and the ESP32 enable (EN) pin. This is very useful since you can see exacly the sequence of commands and the reboot of the ESP32 due to the lowering of the ESP32 enable line.
+
+I also have a set of [PulseView capture files from the good battery here](https://github.com/Ylianst/ESP-FBot/tree/main/internals/pulseview-good). You can see the full startup sequence in "Capture001", then me pressing the local button to turn on/off the AC/DC/USB power in "Capture002" and finally me sending commands over Bluetooth in "Capture003". This is interesting so you can see how the power station works in a normal situation. Next, we look at my analysis of the serial protocol.
+
+## AT Serial Protocol
+
+It turns out the ARM Cortex chip talks to the ESP32 using standard 115200,N,8,1 serial settings and using standard "AT" commands. It seems like the ESP32 is loaded with a standard "proxy" firmware from Espressif and documentation of the AT commands is here: [Espressif AT Command Set](https://docs.espressif.com/projects/esp-at/en/latest/esp32/AT_Command_Set/Basic_AT_Commands.html) In PulseView, you can use the UART decoder to see all of the messages.
+
+So, the ARM chip instructs the ESP32 to enable it's Bluetooth, WIFI and more over a standard serial port. All the AT commands are in ASCII format and easy to read and understand. Here is the initial conversation between the ARM chip and the ESP32, this gets the Bluetooth ready for connections. I added "ARM:" for commands sent by the ARM chip to the ESP32 and "ESP:" for data coming from the ESP32.
+
+```
+ARM: AT+RST\r\n                          <-- ARM tells the ESP32 to restart
+ESP: \r\nready\r\n                       <-- ESP32 is ready
+ARM: AT\r\n                              <-- Simple ping/pong
+ESP: AT\r\n
+ESP: \r\nOK\r\n
+ARM: AT+BLEINIT=2\r\n                    <-- Initializes the BLE stack. The value 2 sets the ESP32 as a Server.
+ESP: AT+BLEINIT=2\r\n
+ESP: \r\nOK\r\n
+ARM: AT+SYSMSG=7\r\n                     <-- Value 7 tells the ESP32 to notify the ARM chip about BLE connection and disconnection events.
+ESP: AT+SYSMSG=7\r\n
+ESP: \r\nOK\r\n
+ARM: AT+CWRECONNCFG=10,0\r\n             <-- Wi-Fi command, try reconnecting to Wi-Fi 10 times if it loses a connection.
+ESP: AT+CWRECONNCFG=10,0\r\n
+ESP: \r\nOK\r\n
+ARM: AT+BLEGATTSSRVCRE\r\n               <-- GATT Server Create. This tells the ESP32 to build the database of services in its memory.
+ESP: AT+BLEGATTSSRVCRE\r\n
+ESP: \r\nOK\r\n
+ARM: AT+BLEGATTSSRVSTART\r\n             <-- GATT Server Start. This officially launches the services so they are active and ready for a client to read/write.
+ESP: AT+BLEGATTSSRVSTART\r\n
+ESP: \r\nOK\r\n
+ARM: AT+BLEADDR?\r\n                     <-- ARM requests the Bluetooth MAC address
+ESP: AT+BLEADDR?\r\n
+ESP: +BLEADDR:"a8:46:74:41:4c:42"\r\nOK\r\n
+ARM: AT+BLEADVDATAEX="POWER-7E83","7e83","99A84674414C4200",1\r\n    <-- Broadcast a Bluetooh advertising packets
+ESP: AT+BLEADVDATAEX="POWER-7E83","7e83","99A84674414C4200",1\r\n
+ESP: \r\nOK\r\n
+```
+
+You notice that except for the initial reset command, the ESP32 will echo back the command it received from the ARM chip and then respond to it. You can see a bunch of "BLE" (Bluetooth) messages to get Bluetooth started. At this point, the battery is ready to receive Bluetooth messages. Let's now see what connecting a Bluetooth clients does. I am going to use a HomeAssistant ESP-FBot ESP32 as client to connect to the battery:
+
+```
+ESP: +BLECONN:0,"f0:24:f9:bb:d3:ca"\r\n          <-- Bluetooth client connection
+
+ARM: AT+BLEGATTSNTFY=0,1,6,168\r\n               <-- Client get initial block of data
+ESP: AT+BLEGATTSNTFY=0,1,6,168\r\n>
+ARM: (168 bytes of binary data)
+ESP: \r\nOK\r\n
+
+ESP: +BLECFGMTU:0,517\r\n                        <-- Client configures MTU to 517 bytes
+
+(This is a typical user command, like turn the battery's light on, off, etc)
+ESP: +WRITE:0,1,5,,8,(8 bytes of binary data, last 2 are CRC)\r\n
+ARM: AT+BLEGATTSNTFY=0,1,6,168\r\n
+ESP: AT+BLEGATTSNTFY=0,1,6,168\r\n>
+ARM: (168 bytes of binary data, last 2 are CRC)
+ESP: \r\nOK\r\n
+
+ESP: +BLEDISCONN:0,"f0:24:f9:bb:d3:ca"\r\n       <-- Bluetooth client disconnects
+```
+
+So, we have our Bluetooth client connecting, setting the MTU which is the "Maximum Transfer Unit" which is the largest packet it will accept. Then, you get a block of 168 bytes of data and the client can write data and get an updated state of 168 bytes. The next step is to look into the binary writes and notifications. Here is a typical "WRITE" and the response.
+
+```
+ESP: +WRITE:0,1,5,,8,[11 03 00 00 00 50 66 47]\r\n   <-- Request settings registers. Last 2 bytes are the CRC
+
+ARM: AT+BLEGATTSNTFY=0,1,6,168\r\n
+ESP: AT+BLEGATTSNTFY=0,1,6,168\r\n>
+ARM: (Sends 168 bytes of data, last 2 bytes are the CRC)
+11 03 00 00 00 50 00 00 00 00 00 FF FF FF 00 00 
+00 01 00 00 00 00 00 00 00 00 00 00 06 00 00 09 
+00 02 05 DC 00 00 07 D0 00 14 00 73 06 40 00 14 
+03 00 00 E9 00 00 00 00 00 00 00 00 00 00 00 00 
+00 00 01 19 01 0A 02 03 00 00 00 00 00 00 00 00 
+00 03 00 00 00 00 02 50 0F 04 00 00 00 00 00 00 
+00 00 00 00 00 26 00 18 00 1B 00 24 00 00 00 00 
+00 00 00 00 00 00 00 00 00 00 00 00 00 03 01 E0 
+01 E0 01 2C 00 00 00 00 00 00 00 00 03 E8 00 05 
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 
+00 00 00 00 00 00 CD 09
+ESP: \r\nOK\r\n
+```
+
+Above is a typical set of register values for the settings values. Below are typical values for the input registers:
+
+```
+ESP: +WRITE:0,1,5,,8,[11 04 00 00 00 50 A6 F2]\r\n   <-- Request input registers. Last 2 bytes are the CRC
+
+ARM: AT+BLEGATTSNTFY=0,1,6,168\r\n
+ESP: AT+BLEGATTSNTFY=0,1,6,168\r\n>
+ARM: (Sends 168 bytes of data, last 2 bytes are the CRC)
+11 04 00 00 00 50 00 00 00 00 00 02 00 00 00 00 
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 
+00 00 00 00 00 00 00 00 00 00 00 00 02 58 00 00 
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 
+00 00 00 00 30 00 40 00 00 00 00 00 00 00 00 00 
+00 00 03 14 00 00 03 A5 00 00 00 00 AB F1 00 00 
+00 00 00 FF FF FF 00 00 00 00 00 00 00 00 00 00 
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 
+00 00 00 00 00 00 98 33
+ESP: \r\nOK\r\n
+```
+
+The "WRITE" command is generally used in 3 ways:
+
+- Read the input registers. The command is `+WRITE:0,1,5,,8,[11 04 00 00 00 50 A6 F2]`. This will read the 80 read-only registers with all of the various state of the power station.
+- Read the settings registers. The command is `+WRITE:0,1,5,,8,[11 03 00 00 00 50 66 47]`. This will read the 80 read/write settings or holding registers.
+- Write to a settings register. For example `+WRITE:0,1,5,,8,[11 06 00 39 00 01 97 9A]`. This command will write into register 57 (0x39) the value 1.
+
+You can see that the write command is the same except for the binary part that starts with 0x11 then the command (3, 4 or 6), data and the last 2 bytes are the CRC. You can calculate the CRC using the [this CRC online calculator](https://www.codertools.net/tools/crc.php), you need to set the input format to "HEX" and CRC to "CRC-16/MODBUS". Then, paste the entire data packet except the last 2 bytes and you should get the last 2 bytes calculated correctly.
+
+```
++WRITE:0,1,5,,8,[11 06 00 39 00 01 97 9A]\r\n   <-- Write value 1 into settings register 57
+AT+BLEGATTSNTFY=0,1,6,8\r\n
+AT+BLEGATTSNTFY=0,1,6,8\r\n>
+ARM: (Sends 8 bytes of data, last 2 bytes are the CRC)
+11 06 00 39 00 01 97 9A
+ESP: \r\nOK\r\n
+```
+
+Now that we saw how the WRITE command is used, we can looks at the details of the binary protocol. After this point, we will omit the "AT" command and just assume binary is going and from the ARM chip.
+
+## Binary Protocol
+
+The binary protocol used between the Bluetooth client and the power station is based on [Modbus RTU](https://en.wikipedia.org/wiki/Modbus). All commands use device address `0x11` and all multi-byte values are big-endian. Every command and response ends with a 2-byte CRC-16/Modbus checksum.
+
+### BLE Service and Characteristics
+
+The Bluetooth GATT service and characteristics used are:
+
+| UUID | Purpose |
+|------|---------|
+| `0000a002-0000-1000-8000-00805f9b34fb` | Service UUID |
+| `0000c304-0000-1000-8000-00805f9b34fb` | Write Characteristic (client → device) |
+| `0000c305-0000-1000-8000-00805f9b34fb` | Notify Characteristic (device → client) |
+
+The client writes commands to the Write Characteristic and receives responses as notifications on the Notify Characteristic.
+
+### Command Format
+
+All standard commands are 8 bytes:
+
+```
+[Address] [Function] [Byte 2] [Byte 3] [Byte 4] [Byte 5] [CRC High] [CRC Low]
+```
+
+- **Address** is always `0x11`.
+- **Function** is the Modbus function code.
+- **CRC** is CRC-16/Modbus over the first 6 bytes.
+
+### Response Format (168 bytes)
+
+All read responses are 168 bytes. The first 6 bytes echo the request header, followed by 80 registers (2 bytes each, big-endian), and a 2-byte CRC:
+
+```
+Bytes  0-5:    Header (echoes the request: address, function, start_reg_h, start_reg_l, num_regs_h, num_regs_l)
+Bytes  6-165:  Register data (80 registers × 2 bytes each, big-endian)
+Bytes  166-167: CRC-16/Modbus
+```
+
+To read register N from the response, read the 2-byte big-endian value at byte offset `6 + (N × 2)`.
+
+### Read Commands
+
+There are two read commands, both requesting 80 registers (0x50) starting from register 0:
+
+#### Read Status (Input Registers) — Function Code `0x04`
+
+Requests the live status of the power station (battery level, power in/out, active outputs, etc).
+
+```
+Write:    11 04 00 00 00 50 [CRC] [CRC]
+Response: 168 bytes (function code 0x04 in byte 1)
+```
+
+#### Read Settings (Holding Registers) — Function Code `0x03`
+
+Requests the device settings (thresholds, silent mode, key sound, light mode, etc).
+
+```
+Write:    11 03 00 00 00 50 [CRC] [CRC]
+Response: 168 bytes (function code 0x03 in byte 1)
+```
+
+### Write Command — Function Code `0x06`
+
+Writes a single 16-bit value to a register. Used to control outputs and change settings.
+
+```
+Write:    11 06 [REG_H] [REG_L] [VALUE_H] [VALUE_L] [CRC] [CRC]
+```
+
+For example, to turn the USB output on (register 24, value 1):
+
+```
+11 06 00 18 00 01 [CRC] [CRC]
+```
+
+After a write, the device responds with an updated 168-byte status notification.
+
+### WiFi Configuration Command — Function Code `0x07`
+
+This is a custom (non-standard Modbus) command used to set WiFi credentials on the device. It has a variable length:
+
+```
+[0x11] [0x07] [SSID_LEN] [PASS_LEN] [SSID bytes...] [PASS bytes...] [CRC_H] [CRC_L]
+```
+
+- **Byte 0**: Address (`0x11`)
+- **Byte 1**: Function code (`0x07`)
+- **Byte 2**: SSID length (1–255)
+- **Byte 3**: Password length (1–255)
+- **Bytes 4 to 4+SSID_LEN-1**: SSID string (ASCII, no null terminator)
+- **Next PASS_LEN bytes**: Password string (ASCII, no null terminator)
+- **Last 2 bytes**: CRC-16/Modbus over everything before the CRC
+
+### Status Registers (Function Code `0x04` Response)
+
+These are the registers parsed from the 168-byte status notification. Register data starts at byte offset 6 in the response.
+
+| Register | Description | Unit / Scaling | Notes |
+|----------|-------------|----------------|-------|
+| 2 | Charge Level | Raw 1–5 | 1=300W, 2=500W, 3=700W, 4=900W, 5=1100W |
+| 3 | AC Input Power | Watts (direct) | |
+| 4 | DC Input Power | Watts (direct) | |
+| 6 | Input Power | Watts (direct) | Total input |
+| 18 | AC Output Voltage | × 0.1 = Volts | e.g. 1200 → 120.0V |
+| 19 | AC Output Frequency | × 0.1 = Hz | e.g. 600 → 60.0 Hz |
+| 20 | Total Power | Watts (direct) | |
+| 21 | System Power | Watts (direct) | |
+| 22 | AC Input Frequency | × 0.01 = Hz | e.g. 6000 → 60.00 Hz |
+| 30 | USB-A1 Output Power | × 0.1 = Watts | |
+| 31 | USB-A2 Output Power | × 0.1 = Watts | |
+| 34 | USB-C1 Output Power | × 0.1 = Watts | |
+| 35 | USB-C2 Output Power | × 0.1 = Watts | |
+| 36 | USB-C3 Output Power | × 0.1 = Watts | |
+| 37 | USB-C4 Output Power | × 0.1 = Watts | |
+| 39 | Output Power | Watts (direct) | Total output |
+| 41 | State Flags | Bitmask | See bitmask table below |
+| 53 | Battery S1 Percent | ÷ 10 − 1 = % | 0 = disconnected (extra battery) |
+| 55 | Battery S2 Percent | ÷ 10 − 1 = % | 0 = disconnected (extra battery) |
+| 56 | Battery Percent | ÷ 10 = % | Main battery |
+| 58 | Time to Full | Minutes (direct) | 0 if not charging |
+| 59 | Remaining Time | Minutes (direct) | 0 if not discharging |
+
+#### State Flags (Register 41) Bitmask
+
+| Bit | Decimal | Description |
+|-----|---------|-------------|
+| 9 | 512 | USB output active |
+| 10 | 1024 | DC output active |
+| 11 | 2048 | AC output active |
+| 12 | 4096 | Light active |
+
+For example, a state flag value of `0x0E00` (3584 decimal = 512 + 1024 + 2048) means USB, DC, and AC outputs are all on.
+
+### Settings Registers (Function Code `0x03` Response)
+
+These are the registers parsed from the 168-byte settings notification.
+
+| Register | Description | Values / Scaling |
+|----------|-------------|-----------------|
+| 13 | AC Charge Limit | 1–5 (matches charge level options: 1=300W, 2=500W, 3=700W, 4=900W, 5=1100W) |
+| 27 | Light Mode | 0=Off, 1=On, 2=SOS, 3=Flashing |
+| 56 | Key Sound | 0=off, 1=on |
+| 57 | AC Silent Mode | 0=off, 1=on |
+| 66 | Discharge Threshold | ÷ 10 = % (e.g. 100 → 10%) |
+| 67 | Charge Threshold | ÷ 10 = % (e.g. 1000 → 100%) |
+
+### Writable Registers (Function Code `0x06`)
+
+These are the registers that can be written to control the device.
+
+| Register | Description | Valid Values |
+|----------|-------------|-------------|
+| 13 | AC Charge Limit | 1–5 |
+| 24 | USB Output | 0=off, 1=on |
+| 25 | DC Output | 0=off, 1=on |
+| 26 | AC Output | 0=off, 1=on |
+| 27 | Light Control | 0=Off, 1=On, 2=SOS, 3=Flashing |
+| 56 | Key Sound | 0=off, 1=on |
+| 57 | AC Silent Mode | 0=off, 1=on |
+| 66 | Discharge Threshold | 0–500 (in permille, divide by 10 for percent) |
+| 67 | Charge Threshold | 100–1000 (in permille, divide by 10 for percent) |
+
+### CRC-16/Modbus Checksum
+
+All commands and responses use CRC-16/Modbus. The algorithm uses an initial value of `0xFFFF` and the polynomial `0xA001`:
+
+```
+crc = 0xFFFF
+for each byte in data:
+    crc = crc XOR byte
+    repeat 8 times:
+        if (crc AND 1):
+            crc = (crc >> 1) XOR 0xA001
+        else:
+            crc = crc >> 1
+```
+
+The resulting 2-byte CRC is appended big-endian (high byte first) to the command. You can verify checksums using the [CRC online calculator](https://www.codertools.net/tools/crc.php) by setting the input format to "HEX" and CRC to "CRC-16/MODBUS".
+
+### Working Example
+
+Here is a complete example of a status read from the earlier hex capture:
+
+**Client sends** (8 bytes — "read 80 input registers starting at register 0"):
+
+```
+11 04 00 00 00 50 A6 F2
+│  │  │     │     └──── CRC-16/Modbus
+│  │  │     └────────── Number of registers: 0x0050 = 80
+│  │  └──────────────── Starting register: 0x0000
+│  └─────────────────── Function code: 0x04 (Read Input Registers)
+└────────────────────── Device address: 0x11
+```
+
+**Device responds** (168 bytes — header echoes request, then 80 registers, then CRC):
+
+```
+Byte offset:  0  1  2  3  4  5 |  6  7  8  9 10 11 ...
+              11 04 00 00 00 50 | R0_H R0_L R1_H R1_L R2_H R2_L ...
+              ─── header ───── | ──────── register data ────────
+```
+
+Looking at the sample data from the capture, some values can be extracted:
+
+- Register 41 at offset `6 + (41 × 2) = 88`: state flags — check bits for USB/DC/AC/Light state
+- Register 56 at offset `6 + (56 × 2) = 118`: battery percent — divide by 10 for %
+- Register 59 at offset `6 + (59 × 2) = 124`: remaining time in minutes
+
+### Performing a Serial Capture
+
+If you ever want to look at the traffic between the ARM and ESP32 chips, you can get a "CP2102 USB to TTL Serial Adapter" online and connect the RX wire of the adapter to the pins RX or TX pin of the ESP32. You can then run a terminal like Putty at 115400 bauds and see the traffic.
+
+<img src="images/board-esp32-serial.jpeg" alt="Looking at the serial traffic" width="400"/>
+
+You can only see one direction at a time (to the ESP32 or from the ESP32) but you will see the AT commands in text form on putty as they arrive. I personnaly manually hold the pins to the ESP32 pads since they are prety large and so, not difficult to do. Using a multi channel logic analyser is better since you get all of the timing data and data in both directions, but a simple serial adapter does work. You will not be able to transmit using your adapter, only receive.# HDiffPatch Change Log
+
+full changelog at: https://github.com/sisong/HDiffPatch/commits   
+
+## [v5.1.3](https://github.com/sisong/HDiffPatch/tree/v5.1.3) - 2026-07-31
+### Added
+* optimize dir_patch inplace-move oldFiles; by contributor [sparklelcm333](https://github.com/sparklelcm333);
+
+## [v5.1.2](https://github.com/sisong/HDiffPatch/tree/v5.1.2) - 2026-07-26
+### Fixed
+* fix a patch fail, at serialize WD when compress 'fail' and cancel;
+
+## [v5.1.1](https://github.com/sisong/HDiffPatch/tree/v5.1.1) - 2026-07-22
+### Fixed
+* fix support multi-thread lzma2 decompress when patch multi-compression stream differential;
+
+## [v5.1.0](https://github.com/sisong/HDiffPatch/tree/v5.1.0) - 2026-07-21
+### Added
+* optimize `$hdiffz -m` required memory size when oldData different newData;
+   default opened by diff with -block or -cache opened;
+* add lzma2mtDecompressPlugin, support lzma2 decompress by multi-thread;
+
+## [v5.0.0](https://github.com/sisong/HDiffPatch/tree/v5.0.0) - 2026-06-25
+### Added
+* add new format Window Diff(`HDIFFW26`) for optimize patch speed, by `$hdiffz -WD[-stepSize]`;
+* new format Window Diff native support checksum, & auto run checksum when patch;
+* cmdline hdiffz support `-w[-oldWinSize-segSize]` window mode diff for -WD; & can run with -SD or other Diff format;
+* fully compatible with VCDIFF format window constraints when diff by `$hdiffz -VCD[...] -w[-oldWinSize-segSize-newWinSize]`;
+* add function create_window_diff()/patch_window_diff()/serialize_window_diff()/resave_window_diff()/getWindowDiffInfo();
+### Changed
+* remove hpatch_TCover32/hpatch_TCover_sz/hpatch_TOutputCovers types, all use 64-bit hpatch_TCover;
+* `-m` default match score changed from 6 to 4;
+
+## [v4.12.2](https://github.com/sisong/HDiffPatch/tree/v4.12.2) - 2026-03-09
+### Fixed
+*  Fixed the linking libhpatchz.a error in iOS & MacOS SDK;
+
+## [v4.12.1](https://github.com/sisong/HDiffPatch/tree/v4.12.1) - 2026-01-13
+### Added
+* support dir-diff & dir-patch on QNX OS; by contributor [xiongpan(Oshienai96)](https://github.com/Oshienai96);
+### Fixed
+* fix a bug when run dir-patch & dst-path same as old-path;
+
+## [v4.12.0](https://github.com/sisong/HDiffPatch/tree/v4.12.0) - 2025-09-19
+### Added
+* optimize `$hdiffz -m` required memory size when newData similar to oldData;
+* patch_single_stream support pre-read some old data for optimize disk read, when patch with large cache memory;
+* now, opened xxh3 & xxh128 ChecksumPlugin when dir-diff, checksum fast; (NOTE: need v4.12 patcher);
+* cmdline hpatchz support show progress;
+* cmdline hpatchz support multi-thread for single compressed diff (create by $hdiffz -SD);   
+  multi-thread used for I/O & decompress, maybe help when patch;
+### Changed
+* recode C++ multi-thread code to C code base, so remove _IS_USED_CPP11THREAD define.
+* update min NDK version from r16b to r23c; ( android 14 API to 16; remove .so for armeabi )
+* Android .so makefile build support directory patch (default closed, need set DIR=1);
+* when hdiffz test diffFile, all check-patcher run with stream mode(slower than run in memory);
+
+## [v4.11.1](https://github.com/sisong/HDiffPatch/tree/v4.11.1) - 2025-08-18
+### Fixed
+* fix a bug when run dir_diff by multi-thread parallel on linux;
+
+## [v4.11.0](https://github.com/sisong/HDiffPatch/tree/v4.11.0) - 2025-07-29
+### Added
+* add function create_zsync_data() and zsync_patch*() & zsync_local_diff*() & zsync_local_patch*();   
+for [hsynz] compatible with the file format of [zsync], including apply and create .zsync and their .gz files;
+
+## [v4.10.0](https://github.com/sisong/HDiffPatch/tree/v4.10.0) - 2025-06-26
+### Added
+* add function create_hdiff_by_sign(), see demo cmdline $hsign_diff (like [rsync]) in [hsynz];   
+create a hpatchz's diffFile between oldData & newData, only used oldData's hash signature file(.hsyni) & newData, not need oldData;
+
+## [v4.9.0](https://github.com/sisong/HDiffPatch/tree/v4.9.0) - 2025-06-13
+### Added
+* add function create_inplaceB_lite_diff() & hpatchi_inplace_open(),hpatchi_inplaceB(), inplace-patch for [HPatchLite];
+### Removed
+* remove Code::Blocks build setting;
+* remove vc build setting for windows on arm32;
+
+## [v4.8.0](https://github.com/sisong/HDiffPatch/tree/v4.8.0) - 2024-07-26
+### Added
+* cmdline hdiffz support option "-c-ldef-{1..12}"; used libdeflate compressor, compatible with -c-zlib, faster or better than zlib;
+ (hpatchz now default closed libdeflate decompressor,default used zlib decompressor)
+* add plugin ldefCompressPlugin, pldefCompressPlugin, ldefDecompressPlugin;
+### Changed
+* released Android libhpatchz.so support Android 15+ with 16KB page size;
+
+## [v4.7.0](https://github.com/sisong/HDiffPatch/tree/v4.7.0) - 2024-07-12
+### Added
+* cmdline hdiffz support option "-BSD -SD", to create diffFile compatible with another BSDIFF format ["ENDSLEY/BSDIFF43"]; (patch support this format from v4.6.7)
+* cmdline hdiffz support option "-neq"; if opened, hdiffz will refuse to create diffFile when oldData==newData.
+### Fixed
+* fixed SFX auto extract logic (SFX executable file is hpatchz file + diffFile)   
+SFX extract with default option `$selfExtractArchive -f ".\" -X ".\"` when diffFile created by directories;   
+if diffFile created by empty oldPath, then extract with default option `$selfExtractArchive -f "" -X ".\"`.   
+
+## [v4.6.9](https://github.com/sisong/HDiffPatch/tree/v4.6.9) - 2023-12-01
+### Added
+* cmdline hdiffz & hpatchz support option "-info diffFile", print infos of diffFile;
+
+## [v4.6.8](https://github.com/sisong/HDiffPatch/tree/v4.6.8) - 2023-11-02
+### Changed
+* hdiffz.exe&hpatchz.exe support long path on Windows OS;
+
+## [v4.6.7](https://github.com/sisong/HDiffPatch/tree/v4.6.7) - 2023-08-31
+### Added
+* patch compatible with another BSDIFF format ["ENDSLEY/BSDIFF43"]
+
+## [v4.6.6](https://github.com/sisong/HDiffPatch/tree/v4.6.6) - 2023-08-27
+### Added
+* patch SDK support iOS & MacOS, out lib file libhpatchz.a;
+
+## [v4.6.3](https://github.com/sisong/HDiffPatch/tree/v4.6.3) - 2023-05-19
+### Added
+* support block devices on linux OS; by contributor [Alexander Zakharov](https://github.com/uglym8);
+
+## [v4.6.0](https://github.com/sisong/HDiffPatch/tree/v4.6.0) - 2023-04-20
+### Added
+* add libhsync for diff&patch by sync; see demo [hsynz] (like [zsync])
+* add function create_sync_data(),create_dir_sync_data(),sync_patch(),sync_patch_...(),sync_local_diff(),sync_local_diff_...(),sync_local_patch(),sync_local_patch_...()
+* add xxh3,xxh128,sha256,sha512 ChecksumPlugin; default closed;
+
+
+## [v4.5.2](https://github.com/sisong/HDiffPatch/tree/v4.5.2) - 2022-12-25
+### Fixed
+* fix a bug when run dir_diff by multi-thread parallel;
+
+## [v4.5.0](https://github.com/sisong/HDiffPatch/tree/v4.5.0) - 2022-11-23
+### Added
+* cmdline added option "-VCD[-compressLevel[-dictSize]]", create diffFile compatible with VCDIFF format;
+* cmdline hpatchz support apply VCDIFF format diffFile, created by `$hdiffz -VCD`,`$xdelta3`,`$open-vcdiff`;
+* add function create_vcdiff(),create_vcdiff_stream(), vcpatch_with_cache();
+* cmdline option "-BSD" support run with -s (before only supported -m), to fast create diffFile compatible with bsdiff4;
+* add function create_bsdiff_stream(), same as create_bsdiff(), but can control memory requires and run speed by different kMatchBlockSize value;
+
+## [v4.4.0](https://github.com/sisong/HDiffPatch/tree/v4.4.0) - 2022-10-09
+### Changed
+* optimize diff -m & -s speed by multi-thread parallel, requires C++11.
+
+## [v4.3.0](https://github.com/sisong/HDiffPatch/tree/v4.3.0) - 2022-09-23
+### Changed
+* recode some patch error code: decompressor errors, file error, disk space full error, jni error
+
+## [v4.2.0](https://github.com/sisong/HDiffPatch/tree/v4.2.0) - 2022-05-15
+### Added
+* add function create_lite_diff() & hpatch_lite_open(),hpatch_lite_patch(); optimized hpatch on MCU,NB-IoT... (demo [HPatchLite])
+* add compress&decompress plugin tuzCompressPlugin,tuzDecompressPlugin;
+
+## [v4.1.2](https://github.com/sisong/HDiffPatch/tree/v4.1.2) - 2021-12-02
+### Added
+* add Github Actions CI.
+### Removed
+* remove travis-ci.org CI.
+
+## [v4.1.0](https://github.com/sisong/HDiffPatch/tree/v4.1.0) - 2021-11-27
+### Added
+* cmdline add option "-BSD", to create diffFile compatible with bsdiff4;
+* cmdline hpatchz support apply bsdiff4 format diffFile, created by `$hdiffz -BSD`,`$bsdiff`;
+* cmdline add option "-cache", optimize `$hdiffz -m` speed; note:the big cache max used O(oldFileSize) memory, and build slow.
+* cmdline add option "-block", optimize `$hdiffz -m` speed;
+* add function create_bsdiff() & bspatch_with_cache().
+* add function create_single_compressed_diff_block() & create_compressed_diff_block() & create_bsdiff_block().
+
+## [v4.0.4](https://github.com/sisong/HDiffPatch/tree/v4.0.4) - 2021-06-28
+### Added
+* add blake3 ChecksumPlugin; default closed;
+
+## [v4.0.0](https://github.com/sisong/HDiffPatch/tree/v4.0.0) - 2021-06-14
+### Added
+* cmdline add option "-SD", to create single compressed diffData, for optimize decompress buffer when patch, and support step by step patching when step by step downloading; it's better for IoT!  NOTE: old patcher can't work with this new format diffData. 
+* the added create_single_compressed_diff()&&patch_single_stream() can be used;
+* add create_single_compressed_diff_stream(), same as create_single_compressed_diff(), but can control memory requires and run speed by different kMatchBlockSize value;
+* now, zstd plugin default added in cmdline;
+### Changed
+* check_compressed_diff_stream() rename to check_compressed_diff();
+* patch_single_stream_by() (preview func) rename to patch_single_stream(); 
+* patch_single_stream_by_mem() (preview func) rename to patch_single_stream_mem(); 
+
+## [v3.1.1](https://github.com/sisong/HDiffPatch/tree/v3.1.1) - 2021-04-02
+### Added
+* add compress&decompress plugin brotliCompressPlugin,brotliDecompressPlugin,lzhamCompressPlugin,lzhamDecompressPlugin;
+### Removed
+* remove sais-lite("sais.hxx") from suffix string sort (still can select divsufsort or std::sort)
+
+## [v3.1.0](https://github.com/sisong/HDiffPatch/tree/v3.1.0) - 2020-12-16
+### Added
+* add a memory cache for patch to newStream, can reduce write I/O times;
+* add create_single_compressed_diff()&&patch_single_compressed_diff(), for v4.0, preview;
+### Removed
+* cmdline remove option "-o", no Original diff, you can continue to call patch()||patch_stream() by yourself;  
+* remove patch_decompress_repeat_out(), you need use patch_decompress*() to replace it;
+
+## [v3.0.8](https://github.com/sisong/HDiffPatch/tree/v3.0.8) - 2020-01-01
+### Added
+* patch demo for Android, out lib file libhpatchz.so;
+
+## [v3.0.7](https://github.com/sisong/HDiffPatch/tree/v3.0.7) - 2019-12-19
+### Fixed
+* fix a bug when create dir's manifest file without checksum (`$hdiffz -C-no -M...`);
+* fix a bug when create dir's manifest file on Windows OS;
+
+## [v3.0.6](https://github.com/sisong/HDiffPatch/tree/v3.0.6) - 2019-09-18
+### Fixed
+* fix a patch bug when old file size >=4GB and patch with large cache memory and run as 32bit app;
+
+## [v3.0.5](https://github.com/sisong/HDiffPatch/tree/v3.0.5) - 2019-09-18
+### Fixed
+* fix a directory patch bug when changed file's sumSize >=4GB and run as 32bit app;
+
+## [v3.0.4](https://github.com/sisong/HDiffPatch/tree/v3.0.4) - 2019-09-06
+### Fixed
+* fix dir_patch can't remove some files bug when patch to same dir on Windows OS;
+
+## [v3.0.0](https://github.com/sisong/HDiffPatch/tree/v3.0.0) - 2019-03-01
+### Added
+* hdiffz,hpatchz command line support diff&patch between directories(folder);
+* add crc32,adler32,adler64,fadler32,fadler64,fadler128,md5 ChecksumPlugin;
+* lzmaCompressPlugin support parallel compress;
+* add parallel compress plugin: pzlibCompressPlugin,pbz2CompressPlugin,lzma2CompressPlugin
+* command line support SFX(self extract archive);
+
+## [v2.5.3](https://github.com/sisong/HDiffPatch/tree/v2.5.3) - 2018-12-25
+### Fixed
+* fix a bug when cancel LzmaEnc_Encode in lzmaCompressPlugin when diff;
+
+## [v2.5.0](https://github.com/sisong/HDiffPatch/tree/v2.5.0) - 2018-12-01
+### Added
+* resave_compressed_diff(...) support resave diffFile with new compress type;
+
+## [v2.4.2](https://github.com/sisong/HDiffPatch/tree/v2.4.2) - 2018-11-06
+### Added
+* add CI(ci.appveyor.com) for this repository;
+
+## [v2.4.1](https://github.com/sisong/HDiffPatch/tree/v2.4.1) - 2018-08-14
+### Fixed
+* fix a memory bug in zlibCompressPlugin when diff;
+### Added
+* add CI(travis-ci.org) for this repository;
+
+## [v2.4](https://github.com/sisong/HDiffPatch/tree/v2.4) - 2018-04-26
+### Changed
+* improve hdiffz,hpatchz command line;
+
+## [v2.3](https://github.com/sisong/HDiffPatch/tree/v2.3) - 2018-03-21
+### Added
+* hpatch_coverList_open_serializedDiff(...),hpatch_coverList_open_compressedDiff(...) support open diffFile read coverList;
+
+## [v2.2.2](https://github.com/sisong/HDiffPatch/tree/v2.2.2) - 2017-09-10
+### Changed
+* optimize patch_stream_with_cache(...) speed when patch with large cache memory;
+
+## [v2.2.1](https://github.com/sisong/HDiffPatch/tree/v2.2.1) - 2017-09-06
+### Added
+* add compress&decompress plugin lz4hcCompressPlugin,zstdCompressPlugin,zstdDecompressPlugin;
+
+## [v2.2.0](https://github.com/sisong/HDiffPatch/tree/v2.2.0) - 2017-09-02
+### Changed
+* optimize patch_decompress_with_cache(...) speed when patch with large cache memory;
+
+## [v2.1.1](https://github.com/sisong/HDiffPatch/tree/v2.1.1) - 2017-08-23
+### Added
+* add compress&decompress plugin lz4CompressPlugin,lz4DecompressPlugin;
+
+## [v2.1.0](https://github.com/sisong/HDiffPatch/tree/v2.1.0) - 2017-08-22
+### Added
+* create_compressed_diff_stream(...), same as create_compressed_diff(...), but can control memory requires and run speed by different kMatchBlockSize value;
+* add performance test, compare with xdelta3.1;
+
+## [v2.0.3](https://github.com/sisong/HDiffPatch/tree/v2.0.3) - 2017-08-05
+### Added
+* patch_decompress_with_cache(...), same as patch_decompress(...), but support set cache memory size for optimize patch speed;
+* patch_stream_with_cache(...), same as patch_stream(...), but support set cache memory size for optimize patch speed;
+
+
+## [v2.0.0](https://github.com/sisong/HDiffPatch/tree/v2.0.0) - 2017-07-29
+### Added
+* create_compressed_diff(...) support create compressed differential;
+* add compress plugin zlibCompressPlugin, bz2CompressPlugin, lzmaCompressPlugin;
+* patch_decompress(...) support patch apply compressed differential;
+* add decompress plugin zlibDecompressPlugin, bz2DecompressPlugin, lzmaDecompressPlugin;
+
+## [v1.2.0](https://github.com/sisong/HDiffPatch/tree/v1.2.0) - 2017-07-02
+### Changed
+* optimize diff speed;
+
+## [v1.1.4](https://github.com/sisong/HDiffPatch/tree/v1.1.4) - 2017-06-10
+### Added
+* add MakeFile for support make; by contributor [JayXon](https://github.com/JayXon);
+### Changed
+* slightly optimize diff required memory size;
+
+## [v1.1.3](https://github.com/sisong/HDiffPatch/tree/v1.1.3) - 2017-01-01
+### Changed
+* used divsufsort (still can select sais or std::sort) for suffix string sort;
+
+## [v1.1.2](https://github.com/sisong/HDiffPatch/tree/v1.1.2) - 2016-09-01
+### Fixed
+* fix a bug when write out diffFile on Windows OS; by contributor [Wenhai Lin](https://github.com/WenhaiLin);
+
+## [v1.1.0](https://github.com/sisong/HDiffPatch/tree/v1.1.0) - 2014-09-13
+### Added
+* patch_stream(...), same as patch(...) but used O(1) bytes of memory;
+
+## [v1.0.6](https://github.com/sisong/HDiffPatch/tree/v1.0.6) - 2014-09-07
+### Changed
+* Diff&Patch support big datas(>2GB, int32 to int64) on 64bit operating system;
+
+## [v1.0.2](https://github.com/sisong/HDiffPatch/tree/v1.0.2) - 2013-08-03
+### Changed
+* optimize diff speed with two unrelated data;
+
+## [v1.0.1](https://github.com/sisong/HDiffPatch/tree/v1.0.1) - 2013-08-02
+### Fixed
+* fix diff fail between two equal datas;
+
+## [v1.0.0](https://github.com/sisong/HDiffPatch/tree/v1.0.0) - 2013-06-06
+### Added
+* add Readme file; 
+* performance test, compare with BSDiff4.3;
+
+## [Init Release](https://github.com/sisong/HDiffPatch/commit/6d71005c65e1713a8f0c02f9fd2eced32940b4c2) - 2013-05-30
+### Init Release, MIT copyright;
+* create_diff(...) support create differential between two memory datas(src->dst bytes);
+* patch(...) support apply differential for update src bytes to dst bytes;
+* demo app for diff&patch between two files;
+
+[HPatchLite]: https://github.com/sisong/HPatchLite
+["ENDSLEY/BSDIFF43"]: https://github.com/mendsley/bsdiff
+[hsynz]: https://github.com/sisong/hsynz
+[zsync]: http://zsync.moria.org.uk
+[rsync]: https://github.com/RsyncProject/rsync
+# [HDiffPatch]
+[![release](https://img.shields.io/badge/release-v5.1.3-blue.svg)](https://github.com/sisong/HDiffPatch/releases) 
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/sisong/HDiffPatch/blob/master/LICENSE) 
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-blue.svg)](https://github.com/sisong/HDiffPatch/pulls)
+[![+issue Welcome](https://img.shields.io/github/issues-raw/sisong/HDiffPatch?color=green&label=%2Bissue%20welcome)](https://github.com/sisong/HDiffPatch/issues)   
+[![release](https://img.shields.io/github/downloads/sisong/HDiffPatch/total?color=blue)](https://github.com/sisong/HDiffPatch/releases)
+[![Build Status](https://github.com/sisong/HDiffPatch/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/sisong/HDiffPatch/actions?query=branch%3Amaster)
+[![Build status](https://ci.appveyor.com/api/projects/status/t9ow8dft8lt898cv/branch/master?svg=true)](https://ci.appveyor.com/project/sisong/hdiffpatch/branch/master)   
+ english | [中文版](README_cn.md)   
+
+[HDiffPatch] is a C\C++ library and command-line tools for **diff** & **patch** between binary files or directories(folder); cross-platform; fast running; create small delta/differential; support large files and limit memory requires when diff & patch.   
+
+[HDiffPatch] defines its own patch file format, this lib is also compatible with the [bsdiff4] & [endsley/bsdiff] patch file format and [compatible](https://github.com/sisong/HDiffPatch/issues/369#issuecomment-1869798843) with the [open-vcdiff] & [xdelta3] patch file format [VCDIFF(RFC 3284)].   
+
+if need patch (OTA) on embedded systems,MCU,NB-IoT..., see demo [HPatchLite], with [tinyuz] decompressor can run on 1KB RAM devices! HPatchLite also supports a simple inplace-patch implementation to support storage-constrained devices.   
+
+update your own Android Apk? Jar or Zip file diff & patch? try [ApkDiffPatch], to create smaller delta/differential! NOTE: *ApkDiffPatch can't be used by Android app store, because it requires re-signing apks before diff.*   
+
+[sfpatcher] not require re-signing apks (like [archive-patcher]), is designed for Android app store, create smaller patch file for apk, patch speed up by a factor of xx than archive-patcher & run with O(1) memory.   
+
+if you not have the old versions(too many or not obtain or have been modified), thus cannot create the delta in advance.
+you can see sync demo [hsynz] (like [zsync]), the new version is only need released once,
+and the owners of the old version get the information about the new version and do the diff&patch themselves.
+hsynz support zstd compressor & run much faster than zsync; also compatible with the zsync's file format.   
+additional, if you have the new file locally & not the old file, but can get a hash certificate file(.hsyni) of the old file,
+you can also create a hpatchz format patch file(usage scenario like [rsync]); see the demo cmdline **hsign_diff** in [hsynz].   
+   
+NOTE: *This library does not deal with file metadata, such as file last write time, permissions, link file, etc... To this library, a file is just as a stream of bytes; You can extend this library or use other tools.*   
+   
+
+[HDiffPatch]: https://github.com/sisong/HDiffPatch
+[hsynz]: https://github.com/sisong/hsynz
+[ApkDiffPatch]: https://github.com/sisong/ApkDiffPatch
+[sfpatcher]: https://github.com/sisong/sfpatcher
+[HPatchLite]: https://github.com/sisong/HPatchLite
+[tinyuz]: https://github.com/sisong/tinyuz
+[bsdiff4]: http://www.daemonology.net/bsdiff/
+[endsley/bsdiff]: https://github.com/mendsley/bsdiff
+[xdelta3]: https://github.com/jmacd/xdelta
+[open-vcdiff]: https://github.com/google/open-vcdiff
+[archive-patcher]: https://github.com/google/archive-patcher
+[zsync]: http://zsync.moria.org.uk
+[rsync]: https://github.com/RsyncProject/rsync
+[VCDIFF(RFC 3284)]: https://www.rfc-editor.org/rfc/rfc3284
+
+---
+## Releases/Binaries
+[Download from latest release](https://github.com/sisong/HDiffPatch/releases) : Command line app for Windows, Linux, MacOS; and .so patch lib for Android.   
+use cmdline to create a delta:   
+`$hdiffz oldPath newPath outDiffFile -WD -s-64`   
+Tip: If you want a more precise match (which might use more memory), you could try changing `-s-64` to `-m-4`   
+apply the delta:   
+`$hpatchz oldPath diffFile outNewPath`   
+Tip: `-WD` format supports multi-thread to speed up patching, for example add `-p-5` parameter (multi-thread not recommended on HDD)   
+## Build it yourself
+```
+git clone --recurse-submodules https://github.com/sisong/HDiffPatch5.git <code_dir>
+cd <code_dir>
+```
+or
+```
+cd <code_dir>
+git clone https://github.com/sisong/HDiffPatch.git  HDiffPatch
+git clone https://github.com/sisong/libmd5.git  libmd5
+git clone https://github.com/sisong/xxHash.git  xxHash
+git clone https://github.com/sisong/lzma.git  lzma
+git clone https://github.com/sisong/zstd.git  zstd
+git clone https://github.com/sisong/zlib.git  zlib
+git clone https://github.com/sisong/libdeflate.git  libdeflate
+git clone https://github.com/sisong/bzip2.git  bzip2
+```
+
+### Linux or MacOS ###
+```
+cd HDiffPatch
+make -j
+```
+on MacOS, also can build `HDiffPatch/builds/xcode/HDiffPatch.xcworkspace` by [`xcode`](https://developer.apple.com/xcode)   
+   
+### Windows ###
+build `HDiffPatch/builds/vc/HDiffPatch.sln` by [`Visual Studio`](https://visualstudio.microsoft.com)
+   
+### libhpatchz.so for Android ###   
+* install [Android NDK](https://developer.android.google.cn/ndk/downloads)
+* `$ cd HDiffPatch/builds/android_ndk_jni_mk`
+* `$ build_libs.sh`  (or `$ build_libs.bat` on windows, then got \*.so files)
+* import file `com/github/sisong/HPatch.java` (from `HDiffPatch/builds/android_ndk_jni_mk/java/`) & .so files, java code can call the patch function in libhpatchz.so
+   
+
+---
+   
+## **diff** command line usage:   
+diff     usage: **hdiffz** [options] **oldPath newPath outDiffFile**   
+compress usage: **hdiffz** [-c-...]  **"" newPath outDiffFile**   
+test     usage: **hdiffz**    -t     **oldPath newPath testDiffFile**   
+resave   usage: **hdiffz** [-c-...]  **diffFile outDiffFile**   
+print     info: **hdiffz** -info **diffFile**   
+get   manifest: **hdiffz** [-g#...] [-C-checksumType] **inputPath -M#outManifestTxtFile**   
+manifest  diff: **hdiffz** [options] **-M-old#oldManifestFile -M-new#newManifestFile oldPath newPath outDiffFile**   
+```
+  oldPath newPath inputPath can be file or directory(folder),
+  oldPath can empty, and input parameter ""
+options:
+  -m[-matchScore]
+      DEFAULT; all file load into Memory; best diffFileSize;
+      requires (newFileSize+ oldFileSize*5(or *9 when oldFileSize>=2GB))+O(1)
+        bytes of memory;
+      matchScore>=0, DEFAULT -m-4, recommended bin: 0--4 text: 4--9 etc...
+  -s[-matchBlockSize]
+      all file load as Stream; fast;
+      requires O(oldFileSize*16/matchBlockSize+matchBlockSize*5*parallelThreadNumber)bytes of memory;
+      matchBlockSize>=4, DEFAULT -s-64, recommended 16,32,48,1k,64k,1m etc...
+  -block-fastMatchBlockSize
+      must run with -m;
+      set block match befor slow byte-by-byte match, DEFAULT -block-1k;
+      if set -block-0, means don't use block match;
+      fastMatchBlockSize>=4, recommended 128,4k,64k, etc...
+      if newData similar to oldData then diff speed++ & diff memory--,
+      but small possibility outDiffFile size+
+  -cache
+      must run with -m;
+      set is use a big cache for slow match, DEFAULT false;
+      if newData not similar to oldData then diff speed++,
+      big cache max used O(oldFileSize) memory, and build slow(diff speed--)
+  -w[-oldWinSize-segSize]
+      diff by window mode; optimize read old data when patch;
+        in -m mode, outDiffFile size+, in -s mode, outDiffFile size--;
+        if oldWinSize+ or segSize-, outDiffFile size-, but diff & patch speed--
+      oldWinSize: max window bytes on old data, DEFAULT -w-2m;
+        for big file, recommended -w-4m-128k, -w-16m-256k, etc...
+      segSize: initial data granularity during window matching, DEFAULT oldWinSize/64;
+        recommended oldWinSize/128<=segSize<=oldWinSize/4;
+  -WD[-stepSize]                (need v5.0 patcher)
+      create window diffData(HDIFFW26), optimize read old data when patch;
+      recommended as the primary diff format; supports step-by-step patching
+        during step-by-step downloading, and supports multi-thread patching!
+      requires diff by window mode, auto enable -w-2m if not set;
+      default compress by zstd, can set -c-no for no compress;
+      default checksum by xxh128, can set -C-no for no checksum;
+      stepSize>=4096, DEFAULT -WD-256k, recommended 128k,512k etc...
+  -SD[-stepSize]
+      create single compressed diffData(HDIFFSF20 format), only need one decompress buffer
+      when patch, and support step by step patching when step by step downloading!
+        and supports multi-thread patching!
+      stepSize>=4096, DEFAULT -SD-256k, recommended 64k,2m etc...
+  -BSD
+      create diffFile compatible with bsdiff4, unsupport input directory(folder).
+      also support run with -SD (not used stepSize), then create single compressed
+      diffFile compatible with endsley/bsdiff (https://github.com/mendsley/bsdiff).
+  -VCD[-compressLevel[-dictSize]]
+      create diffFile compatible with VCDIFF, unsupport input directory(folder).
+      DEFAULT no compress, out format same as $open-vcdiff ... or $xdelta3 -S -e -n ...
+      if set compressLevel, out format same as $xdelta3 -S lzma -e -n ...
+      compress by 7zXZ(xz,lzma), compressLevel in {0..9}, DEFAULT level 7;
+      dictSize can like 4096 or 4k or 4m or 16m etc..., DEFAULT 8m
+      support compress by multi-thread parallel.
+      NOTE: default out diffFile used large source window size!
+        need used -w[-oldWinSize-segSize-newWinSize] to set source/segment/target window size.
+  -p-parallelThreadNumber
+      if parallelThreadNumber>1 then open multi-thread Parallel mode;
+      DEFAULT -p-4; requires more memory!
+  -p-search-searchThreadNumber
+      DEFAULT searchThreadNumber same as parallelThreadNumber;
+      old file on HDD hard drives WARNING: multi-thread search need frequent random
+        disk reads when -s-matchBlockSize or -block-fastMatchBlockSize(run with -m),
+        causes slowdown; at this time, need to close(searchThreadNumber<=1) multi-thread
+        search mode or reduce the number of searchThreadNumber!
+  -c-compressType[-compressLevel]
+      set outDiffFile Compress type, DEFAULT uncompress;
+      for -WD, DEFAULT compress by zstd;
+      for resave diffFile,recompress diffFile to outDiffFile by new set;
+      support compress type & level & dict:
+        -c-no                           no compress
+        -c-zlib[-{1..9}[-dictBits]]     DEFAULT level 9
+            dictBits can 9--15, DEFAULT 15.
+            support run by multi-thread parallel, fast!
+        -c-ldef[-{1..12}]               DEFAULT level 12
+            compatible with -c-zlib, faster or better compress than zlib;
+            used libdeflate compressor, & dictBits always 15.
+            support run by multi-thread parallel, fast!
+        -c-bzip2[-{1..9}]               (or -bz2) DEFAULT level 9
+        -c-pbzip2[-{1..9}]              (or -pbz2) DEFAULT level 8
+            support run by multi-thread parallel, fast!
+            NOTE: code not compatible with it compressed by -c-bzip2!
+        -c-lzma[-{0..9}[-dictSize]]     DEFAULT level 7
+            dictSize can like 4096 or 4k or 4m or 128m etc..., DEFAULT 8m
+            support run by 2-thread parallel.
+        -c-lzma2[-{0..9}[-dictSize[-blockSize]]]    DEFAULT level 7
+            dictSize can like 4096 or 4k or 4m or 128m etc..., DEFAULT 8m;
+            1m<=blockSize<=256m, DEFAULT 0 (AUTO) ...;
+              recommend blockSize==dictSize when need decompress by multi-thread;
+            support run by multi-thread parallel, fast!
+            NOTE: code not compatible with it compressed by -c-lzma!
+        -c-zstd[-{0..22}[-dictBits]]    DEFAULT level 20
+            dictBits can 10--30, DEFAULT 23.
+            support run by multi-thread parallel, fast!
+  -C-checksumType
+      set outDiffFile Checksum type, for directory diff, DEFAULT -C-fadler64; for -WD, DEFAULT -C-xxh128;
+      support checksum type:
+        -C-no                   no checksum
+        -C-crc32
+        -C-fadler64
+        -C-md5
+        -C-xxh3                 (need v4.12 patcher)
+        -C-xxh128               recommended (need v4.12 patcher)
+  -n-maxOpenFileNumber
+      limit Number of open files at same time when stream directory diff;
+      maxOpenFileNumber>=16, DEFAULT -n-48, the best limit value by different
+        operating system.
+  -g#ignorePath[#ignorePath#...]
+      set iGnore path list when Directory Diff; ignore path list such as:
+        #.DS_Store#desktop.ini#*thumbs*.db#.git*#.svn/#cache_*/00*11/*.tmp
+      # means separator between names; (if char # in name, need write #: )
+      * means can match any chars in name; (if char * in name, need write *: );
+      / at the end of name means match the directory (including its contents);
+  -g-old#ignorePath[#ignorePath#...]
+      set iGnore path list in oldPath when Directory Diff;
+      if oldFile can be changed, need add it in old ignore list;
+  -g-new#ignorePath[#ignorePath#...]
+      set iGnore path list in newPath when Directory Diff;
+      in general, new ignore list should is empty;
+  -M#outManifestTxtFile
+      create a Manifest file for inputPath; it is a text file, saved infos of
+      all files and directoriy list in inputPath; this file while be used in
+      manifest diff, support re-checksum data by manifest diff;
+      can be used to protect historical versions be modified!
+  -M-old#oldManifestFile
+      oldManifestFile is created from oldPath; if no oldPath not need -M-old;
+  -M-new#newManifestFile
+      newManifestFile is created from newPath;
+  -D  force run Directory diff between two files; DEFAULT (no -D) run
+      directory diff need oldPath or newPath is directory.
+  -neq
+      open check: if newPath & oldPath's all datas are equal, then return error;
+      DEFAULT not check equal.
+  -d  Diff only, don't run patch check, DEFAULT run patch check.
+  -t  Test only, run patch check, patch(oldPath,testDiffFile)==newPath ?
+  -f  Force overwrite, ignore write path already exists;
+      DEFAULT (no -f) not overwrite and then return error;
+      if used -f and write path is exist directory, will always return error.
+  --patch
+      swap to hpatchz mode.
+  -info
+      print infos of diffFile.
+  -v  print Version info.
+  -h (or -?)
+      print usage info.
+```
+   
+## **patch** command line usage:   
+patch usage: **hpatchz** [options] **oldPath diffFile outNewPath**   
+uncompress usage: **hpatchz** [options] **"" diffFile outNewPath**   
+print  info: **hpatchz** -info **diffFile**   
+create  SFX: **hpatchz** [-X-exe#selfExecuteFile] **diffFile -X#outSelfExtractArchive**   
+run     SFX: **selfExtractArchive** [options] **oldPath -X outNewPath**   
+extract SFX: **selfExtractArchive**  (same as: $selfExtractArchive -f {""|".\"} -X ".\")
+```
+  if oldPath is empty input parameter ""
+options:
+  -s[-cacheSize]
+      DEFAULT -s-8m; oldPath loaded as Stream;
+      cacheSize can like 262144 or 256k or 64m or 512m etc....
+      if diffFile is window diffData(created by hdiffz -WD-stepSize -w-oldWinSize), then requires
+        (cacheSize+ oldWinSize+stepSize + 1*decompress buffer size)+O(1) bytes of memory;
+      if diffFile is single compressed diffData(created by hdiffz -SD-stepSize), then requires
+        (cacheSize+ stepSize + 1*decompress buffer size)+O(1) bytes of memory;
+      if diffFile is compressed diffData(created by hdiffz), then requires
+        (cacheSize + 4*decompress buffer size)+O(1) bytes of memory.
+      if diffFile is created by hdiffz -BSD,bsdiff4, hdiffz -VCD, then requires
+        (cacheSize+ 3*decompress buffer size)+O(1) bytes of memory;
+      if diffFile is created by hdiffz -VCD -w,xdelta3,open-vcdiff, then requires
+        (cacheSize+ sourceWindowSize+targetWindowSize + 3*decompress buffer size)+O(1) bytes of memory.
+  -m  oldPath all loaded into Memory;
+      if diffFile is window diffData(created by hdiffz -WD-stepSize -w-oldWinSize), then requires
+        (oldWinSize + stepSize + 1*decompress buffer size)+O(1) bytes of memory;
+      if diffFile is single compressed diffData(created by hdiffz -SD-stepSize), then requires
+        (oldFileSize + stepSize + 1*decompress buffer size)+O(1) bytes of memory.
+      if diffFile is compressed diffData(created by hdiffz), then requires
+        (oldFileSize + 4*decompress buffer size)+O(1) bytes of memory.
+      if diffFile is created by hdiffz -BSD,bsdiff4, then requires
+        (oldFileSize + 3*decompress buffer size)+O(1) bytes of memory.
+      if diffFile is VCDIFF(created by hdiffz -VCD,hdiffz -VCD -w,xdelta3,open-vcdiff), then requires
+        (sourceWindowSize+targetWindowSize + 3*decompress buffer size)+O(1) bytes of memory.
+  -p-parallelThreadNumber
+      if parallelThreadNumber>1 then open multi-thread Parallel mode;
+      now support window diffData(created by hdiffz -WD) and single compressed diffData(created by hdiffz -SD);
+      can set 1..5, DEFAULT -p-1!
+  -p-dec-decThreadNumber
+      if decThreadNumber>1 then open multi-thread decompress mode, DEFAULT -p-dec-1!
+      now only support lzma2 with blockSize; NOTE: need more memory!
+  -C-checksumSets
+      set Checksum data for window patch & directory patch & VCDIFF patch, DEFAULT -C-new-copy;
+      checksumSets support (can choose multiple):
+        -C-no           no checksum;
+        -C-new          checksum new files edited from old reference files;
+        -C-diff         checksum diffFile; (VCDIFF unsupport)
+        -C-old          checksum old reference files; (VCDIFF unsupport)
+        -C-copy         checksum new files copy from old same files, for directory patch;
+        -C-all          same as: -C-new-copy-diff-old;
+  -n-maxOpenFileNumber
+      limit Number of open files at same time when stream directory patch;
+      maxOpenFileNumber>=8, DEFAULT -n-24, the best limit value by different
+        operating system.
+  -f  Force overwrite, ignore write path already exists;
+      DEFAULT (no -f) not overwrite and then return error;
+      support oldPath outNewPath same path!(patch to tempPath and overwrite old)
+      if used -f and outNewPath is exist file:
+        if patch output file, will overwrite;
+        if patch output directory, will always return error;
+      if used -f and outNewPath is exist directory:
+        if patch output file, will always return error;
+        if patch output directory, will overwrite, but not delete
+          needless existing files in directory.
+  -info
+      print infos of diffFile.
+  -v  print Version info.
+  -h  (or -?)
+      print usage info.
+```
+   
+---
+## library API usage:
+**diff**&**patch** function in file: `libHDiffPatch/HDiff/diff.h` & `libHDiffPatch/HPatch/patch.h`   
+**dir_diff()** & **dir patch** in: `dirDiffPatch/dir_diff/dir_diff.h` & `dirDiffPatch/dir_patch/dir_patch.h`   
+### manual:
+* **create diff**(in newData,in oldData,out diffData);
+   release the diffData for update oldData.  
+* **patch**(out newData,in oldData,in diffData);
+   ok , get the newData. 
+### v1 API, uncompressed diffData:
+* **create_diff()**
+* **patch()**
+* **patch_stream()**
+* **patch_stream_with_cache()**
+### v2 API, compressed diffData (HDIFF13):
+* **create_compressed_diff()**
+* **create_compressed_diff_stream()**
+* **resave_compressed_diff()**
+* **patch_decompress()**
+* **patch_decompress_with_cache()**
+* **patch_decompress_mem()**
+### v3 API, **diff**&**patch** between directories (HDIFF19):
+* **dir_diff()**
+* **TDirPatcher_\*()** functions with **struct TDirPatcher**
+### v4 API, single compressed diffData (HDIFFSF20):
+* **create_single_compressed_diff()**
+* **create_single_compressed_diff_stream()**
+* **resave_single_compressed_diff()**
+* **patch_single_stream()**
+* **patch_single_stream_mem()**
+* **patch_single_compressed_diff()**
+* **patch_single_stream_diff()**
+### v5 API, window diffData (HDIFFW26):
+* **create_window_diff()**
+* **patch_window_diff()**
+* **resave_window_diff()**
+#### hpatch lite API, optimized hpatch on MCU,NB-IoT... (demo [HPatchLite]): 
+* **create_lite_diff()**
+* **hpatch_lite_open()**
+* **hpatch_lite_patch()**
+* **create_inplaceB_lite_diff()**
+* **hpatchi_inplace_open()**
+* **hpatchi_inplaceB()**
+#### bsdiff ([bsdiff4] & [endsley/bsdiff]) wrapper API:
+* **create_bsdiff()**
+* **create_bsdiff_stream()** 
+* **bspatch_with_cache()**
+#### vcdiff ([open-vcdiff] & [xdelta3]) wrapper API: 
+* **create_vcdiff()**
+* **create_vcdiff_stream()**
+* **vcpatch_with_cache()**
+#### hsynz API, diff&patch by sync (demo [hsynz]): 
+* **create_sync_data()**
+* **create_dir_sync_data()**
+* **sync_patch...()**
+* **sync_local_diff...()**
+* **sync_local_patch...()**
+* **create_hdiff_by_sign()** (patched by patch_single_stream(), scenario like [rsync])
+#### [zsync] wrapper API, (demo [hsynz]): 
+* **create_zsync_data()**
+* **zsync_patch...()**
+* **zsync_local_diff...()**
+* **zsync_local_patch...()**
+
+---
+## [HDiffPatch] vs [bsdiff4] & [xdelta3]:
+case list([download from OneDrive](https://1drv.ms/u/s!Aj8ygMPeifoQgULlawtabR9lhrQ8)):   
+| |newFile <-- oldFile|newSize|oldSize|
+|----:|:----|----:|----:|
+|1|7-Zip_22.01.win.tar <-- 7-Zip_21.07.win.tar|5908992|5748224|
+|2|Chrome_107.0.5304.122-x64-Stable.win.tar <-- 106.0.5249.119|278658560|273026560|
+|3|cpu-z_2.03-en.win.tar <-- cpu-z_2.02-en.win.tar|8718336|8643072|
+|4|curl_7.86.0.src.tar <-- curl_7.85.0.src.tar|26275840|26030080|
+|5|douyin_1.5.1.mac.tar <-- douyin_1.4.2.mac.tar|407940608|407642624|
+|6|Emacs_28.2-universal.mac.tar <-- Emacs_27.2-3-universal.mac.tar|196380160|257496064|
+|7|FFmpeg-n_5.1.2.src.tar <-- FFmpeg-n_4.4.3.src.tar|80527360|76154880|
+|8|gcc_12.2.0.src.tar <-- gcc_11.3.0.src.tar|865884160|824309760|
+|9|git_2.33.0-intel-universal-mavericks.mac.tar <-- 2.31.0|73302528|70990848|
+|10|go_1.19.3.linux-amd64.tar <-- go_1.19.2.linux-amd64.tar|468835840|468796416|
+|11|jdk_x64_mac_openj9_16.0.1_9_openj9-0.26.0.tar <-- 9_15.0.2_7-0.24.0|363765760|327188480|
+|12|jre_1.8.0_351-linux-x64.tar <-- jre_1.8.0_311-linux-x64.tar|267796480|257996800|
+|13|linux_5.19.9.src.tar <-- linux_5.15.80.src.tar|1269637120|1138933760|
+|14|Minecraft_175.win.tar <-- Minecraft_172.win.tar|166643200|180084736|
+|15|OpenOffice_4.1.13.mac.tar <-- OpenOffice_4.1.10.mac.tar|408364032|408336896|
+|16|postgresql_15.1.src.tar <-- postgresql_14.6.src.tar|151787520|147660800|
+|17|QQ_9.6.9.win.tar <-- QQ_9.6.8.win.tar|465045504|464837120|
+|18|tensorflow_2.10.1.src.tar <-- tensorflow_2.8.4.src.tar|275548160|259246080|
+|19|VSCode-win32-x64_1.73.1.tar <-- VSCode-win32-x64_1.69.2.tar|364025856|340256768|
+|20|WeChat_3.8.0.41.win.tar <-- WeChat_3.8.0.33.win.tar|505876992|505018368|
+   
+
+**test PC**: Windows11, CPU R9-7945HX, SSD PCIe4.0x4 4T, DDR5 5200MHz 32Gx2   
+**Program version**: HDiffPatch5.0.1, hsynz1.1.0, BsDiff4.3, xdelta3.1, zstd1.5.7  
+**test Program**:   
+**zstd --patch-from** diff with `--ultra -21 --long=24 -f --patch-from={old} {new} -o {pat}`   
+ zstd patch with `-d -f --memory=2047MB --patch-from={old} {pat} -o {new}`  
+**xdelta3** diff with `-S lzma -e -9 -n -f -s {old} {new} {pat}`   
+ xdelta3 patch with `-n -d -f -s {old} {pat} {new}`   
+ & adding **hpatchz** test: `hpatchz -f {old} {xdelta3-pat} {new}`   
+**xdelta3 -B** diff with `-S lzma -B {oldSize} -e -9 -n -f -s {old} {new} {pat}`   
+xdelta3 -B patch with `-B {oldSize} -d -f -s {old} {pat} {new}`   
+ & adding **hpatchz** test: `hpatchz -f {old} {xdelta3-B-pat} {new}`   
+**bsdiff** diff with `{old} {new} {pat}`   
+ bspatch patch with `{old} {new} {pat}`   
+ & adding **hpatchz** test: `hpatchz -m -f {old} {bsdiff-pat} {new}`   
+ & adding **hpatchz** test: `hpatchz -s -f {old} {bsdiff-pat} {new}`   
+**hdiffz -BSD** diff with `-m-6 -BSD -d -f -p-1 {old} {new} {pat}`   
+**hdiffz zlib** diff with `-m-6 -SD -d -f -p-1 -c-zlib-9 {old} {new} {pat}`   
+**hdiffz lzma2** diff with `-m-6 -SD -d -f -p-1 -c-lzma2-9-16m {old} {new} {pat}`   
+**hdiffz zstd** diff with `-m-6 -SD -d -f -p-1 -c-zstd-21-24 {old} {new} {pat}`   
+**hdiffz s zlib** diff with `-s-64 -SD -d -f -p-1 -c-zlib-9 {old} {new} {pat}`   
+**hdiffz s lzma2** diff with `-s-64 -SD -d -f -p-1 -c-lzma2-9-16m {old} {new} {pat}`   
+**hdiffz s zstd** diff with `-s-64 -SD -d -f -p-1 -c-zstd-21-24 {old} {new} {pat}`   
+ & adding all **hdiffz**  test with -p-8   
+ hpatchz patch with `-f {old} {pat} {new}`    
+**hsynz** test, make sync info by `hsync_make -s-2k {new} {out_newi} {out_newz}`,    
+ client sync diff&patch by `hsync_demo {old} {newi} {newz} {out_new} -p-1`   
+**hsynz p1 zlib** run hsync_make with `-p-1 -c-zlib-9`   
+**hsynz p8 zlib** run hsync_make with `-p-8 -c-zlib-9` (run `hsync_demo` with `-p-8`)   
+**hsynz p1 zstd** run hsync_make with `-p-1 -c-zstd-21-24`   
+**hsynz p8 zstd** run hsync_make with `-p-8 -c-zstd-21-24` (run `hsync_demo` with `-p-8`)   
+   
+adding test for Window Diff(optimized patch speed)   
+`s` mean diff with `-s-64`, `w` mean diff with `-w-2m`, `WD` mean diff with `-WD -w-2m`   
+**hdiffz sw p1 -VCD** diff with `-s-64 -w-2m -VCD-9-8m -d -f -p-1 {old} {new} {pat}`   
+**hdiffz sw p8 -VCD** diff with `-s-64 -w-2m -VCD-9-8m -d -f -p-8 {old} {new} {pat}`   
+**hdiffz w p8 lzma2** diff with `-m-6 -SD -w-2m -d -f -p-8 -c-lzma2-9-16m {old} {new} {pat}`   
+**hdiffz w p8 zstd** diff with `-m-6 -SD -w-2m -d -f -p-8 -c-zstd-21-24 {old} {new} {pat}`   
+**hdiffz sw p8 lzma2** diff with `-s-64 -SD -w-2m -d -f -p-8 -c-lzma2-9-16m {old} {new} {pat}`   
+**hdiffz sw p8 zstd** diff with `-s-64 -SD -w-2m -d -f -p-8 -c-zstd-21-24 {old} {new} {pat}`   
+**hdiffz WD p1 lzma2** diff with `-m-6 -WD -w-2m -d -f -p-1 -c-lzma2-9-16m {old} {new} {pat}`   
+**hdiffz WD p8 lzma2** diff with `-m-6 -WD -w-2m -d -f -p-8 -c-lzma2-9-16m {old} {new} {pat}`   
+**hdiffz WD p1 zstd** diff with `-m-6 -WD -w-2m -d -f -p-1 -c-zstd-21-24 {old} {new} {pat}`   
+**hdiffz WD p8 zstd** diff with `-m-6 -WD -w-2m -d -f -p-8 -c-zstd-21-24 {old} {new} {pat}`   
+**hdiffz sWD p1 lzma2** diff with `-s-64 -WD -w-2m -d -f -p-1 -c-lzma2-9-16m {old} {new} {pat}`   
+**hdiffz sWD p8 lzma2** diff with `-s-64 -WD -w-2m -d -f -p-8 -c-lzma2-9-16m {old} {new} {pat}`   
+**hdiffz sWD p1 zstd** diff with `-s-64 -WD -w-2m -d -f -p-1 -c-zstd-21-24 {old} {new} {pat}`   
+**hdiffz sWD p8 zstd** diff with `-s-64 -WD -w-2m -d -f -p-8 -c-zstd-21-24 {old} {new} {pat}`   
+ & hpatchz patch with `-C-no -p-1 -f {old} {pat} {new}` when diff with `-WD -p-1`   
+ & hpatchz patch with `-C-no -p-5 -f {old} {pat} {new}` when diff with `-WD -p-8` or `-SD -w-2m -p-8`   
+   
+**test result average**:
+|Program|compress|diff mem|speed|patch mem|max mem|speed|
+|:----|----:|----:|----:|----:|----:|----:|
+|bzip2-9 |33.67%||22.9MB/s|||66MB/s|
+|zlib-9 |36.53%||19.8MB/s|||539MB/s|
+|lzma2-9-16m |25.85%||5.3MB/s|||215MB/s|
+|zstd-21-24|27.17%||4.0MB/s|||935MB/s|
+||
+|zstd --patch-from|7.57%|2730M|5.5MB/s|629M|2306M|1462MB/s|
+|xdelta3|13.60%|409M|6.7MB/s|85M|102M|154MB/s|
+|xdelta3 +hpatchz|13.60%|409M|6.7MB/s|74M|88M|372MB/s|
+|xdelta3 -B|9.63%|2282M|10.5MB/s|460M|2071M|256MB/s|
+|xdelta3 -B +hpatchz|9.63%|2282M|10.5MB/s|320M|1106M|467MB/s|
+|hdiffz sw p1 -VCD|9.22%|329M|15.9MB/s|34M|36M|526MB/s|
+|hdiffz sw p8 -VCD|9.22%|505M|52.0MB/s|32M|36M|522MB/s|
+|bsdiff|8.17%|2773M|2.5MB/s|637M|2313M|146MB/s|
+|bsdiff +hpatchz -m|8.17%|2773M|2.5MB/s|327M|1107M|188MB/s|
+|bsdiff +hpatchz -s|8.17%|2773M|2.5MB/s|19M|19M|84MB/s|
+|hdiffz p1 -BSD|7.74%|676M|14.3MB/s|19M|19M|164MB/s|
+|hdiffz p8 -BSD|7.73%|662M|33.8MB/s|19M|19M|164MB/s|
+||
+|hsynz p1 zlib|20.05%|6M|17.3MB/s|6M|22M|273MB/s|
+|hsynz p8 zlib|20.05%|30M|115.1MB/s|13M|29M|435MB/s|
+|hsynz p1 zstd|14.96%|532M|1.9MB/s|24M|34M|264MB/s|
+|hsynz p8 zstd|14.95%|3349M|10.1MB/s|24M|34M|410MB/s|
+||
+|hdiffz p1 zlib|7.81%|676M|15.3MB/s|8M|9M|674MB/s|
+|hdiffz p8 zlib|7.80%|663M|50.5MB/s|8M|9M|727MB/s|
+|hdiffz p1 lzma2|6.45%|674M|12.0MB/s|20M|25M|480MB/s|
+|hdiffz p8 lzma2|6.45%|666M|36.2MB/s|21M|25M|525MB/s|
+|hdiffz p1 zstd|6.74%|682M|12.0MB/s|20M|26M|716MB/s|
+|hdiffz p8 zstd|6.74%|1117M|25.3MB/s|20M|26M|752MB/s|
+|hdiffz w p8 lzma2|6.49%|666M|26.5MB/s|20M|25M|761MB/s|
+|hdiffz w p8 zstd|6.78%|965M|20.4MB/s|20M|26M|1326MB/s|
+|hdiffz WD p1 lzma2|6.52%|674M|8.0MB/s|22M|27M|758MB/s|
+|hdiffz WD p8 lzma2|6.52%|665M|26.9MB/s|24M|29M|1027MB/s|
+|hdiffz WD p1 zstd|6.82%|682M|8.0MB/s|22M|28M|1611MB/s|
+|hdiffz WD p8 zstd|6.82%|970M|20.6MB/s|24M|30M|2529MB/s|
+||
+|hdiffz s p1 zlib|12.52%|80M|45.2MB/s|8M|9M|831MB/s|
+|hdiffz s p8 zlib|12.52%|85M|184.1MB/s|8M|9M|828MB/s|
+|hdiffz s p1 lzma2|9.11%|169M|17.8MB/s|22M|25M|474MB/s|
+|hdiffz s p8 lzma2|9.13%|375M|50.1MB/s|22M|25M|474MB/s|
+|hdiffz s p1 zstd|9.58%|195M|17.5MB/s|21M|26M|979MB/s|
+|hdiffz s p8 zstd|9.58%|980M|27.4MB/s|21M|26M|969MB/s|
+|hdiffz sw p8 lzma2|6.76%|252M|36.1MB/s|20M|25M|609MB/s|
+|hdiffz sw p8 zstd|7.07%|851M|26.2MB/s|20M|26M|921MB/s|
+|hdiffz sWD p1 lzma2|6.80%|177M|13.0MB/s|22M|27M|721MB/s|
+|hdiffz sWD p8 lzma2|6.80%|269M|43.2MB/s|23M|29M|987MB/s|
+|hdiffz sWD p1 zstd|7.12%|211M|13.2MB/s|21M|28M|1497MB/s|
+|hdiffz sWD p8 zstd|7.12%|870M|29.8MB/s|23M|30M|2440MB/s|
+    
+
+## input Apk Files for test: 
+case list:
+| |app|newFile <-- oldFile|newSize|oldSize|
+|----:|:---:|:----|----:|----:|
+|1|<img src="https://github.com/sisong/sfpatcher/raw/master/img/cn.wps.moffice_eng.png" width="36">|cn.wps.moffice_eng_13.30.0.apk <-- 13.29.0|95904918|94914262|
+|2|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.achievo.vipshop.png" width="36">|com.achievo.vipshop_7.80.2.apk <-- 7.79.9|127395632|120237937|
+|3|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.adobe.reader.png" width="36">|com.adobe.reader_22.9.0.24118.apk <-- 22.8.1.23587|27351437|27087718|
+|4|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.alibaba.android.rimet.png" width="36">|com.alibaba.android.rimet_6.5.50.apk <-- 6.5.45|195314449|193489159|
+|5|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.amazon.mShop.android.shopping.png" width="36">|com.amazon.mShop.android.shopping_24.18.2.apk <-- 24.18.0|76328858|76287423|
+|6|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.baidu.BaiduMap.png" width="36">|com.baidu.BaiduMap_16.5.0.apk <-- 16.4.5|131382821|132308374|
+|7|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.dragon.read.png" width="36">|com.dragon.read_5.5.3.33.apk <-- 5.5.1.32|45112658|43518658|
+|8|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.ebay.mobile.png" width="36">|com.ebay.mobile_6.80.0.1.apk <-- 6.79.0.1|61202587|61123285|
+|9|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.eg.android.AlipayGphone.png" width="36">|com.eg.android.AlipayGphone_10.3.0.apk <-- 10.2.96|122073135|119046208|
+|10|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.google.android.apps.translate.png" width="36">|com.google.android.apps.translate_6.46.0.apk <-- 6.45.0|48892967|48843378|
+|11|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.google.android.googlequicksearchbox.png" width="36">|com.google.android.googlequicksearchbox_13.38.11.apk <-- 13.37.10|190539272|189493966|
+|12|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.jingdong.app.mall.png" width="36">|com.jingdong.app.mall_11.3.2.apk <-- 11.3.0|101098430|100750191|
+|13|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.netease.cloudmusic.png" width="36">|com.netease.cloudmusic_8.8.45.apk <-- 8.8.40|181914846|181909451|
+|14|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.reddit.frontpage.png" width="36">|com.reddit.frontpage_2022.36.0.apk <-- 2022.34.0|50205119|47854461|
+|15|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.sankuai.meituan.takeoutnew.png" width="36">|com.sankuai.meituan.takeoutnew_7.94.3.apk <-- 7.92.2|74965893|74833926|
+|16|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.sankuai.meituan.png" width="36">|com.sankuai.meituan_12.4.207.apk <-- 12.4.205|93613732|93605911|
+|17|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.sina.weibo.png" width="36">|com.sina.weibo_12.10.0.apk <-- 12.9.5|156881776|156617913|
+|18|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.smile.gifmaker.png" width="36">|com.smile.gifmaker_10.8.40.27845.apk <-- 10.8.30.27728|102403847|101520138|
+|19|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.ss.android.article.news.png" width="36">|com.ss.android.article.news_9.0.7.apk <-- 9.0.6|54444003|53947221|
+|20|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.ss.android.ugc.aweme.png" width="36">|com.ss.android.ugc.aweme_22.6.0.apk <-- 22.5.0|171683897|171353597|
+|21|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.taobao.taobao.png" width="36">|com.taobao.taobao_10.18.10.apk <-- 10.17.0|117218670|117111874|
+|22|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.tencent.mm.png" width="36">|com.tencent.mm_8.0.28.apk <-- 8.0.27|266691829|276603782|
+|23|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.tencent.mobileqq.png" width="36">|com.tencent.mobileqq_8.9.15.apk <-- 8.9.13|311322716|310529631|
+|24|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.tencent.mtt.png" width="36">|com.tencent.mtt_13.2.0.0103.apk <-- 13.2.0.0045|97342747|97296757|
+|25|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.tripadvisor.tripadvisor.png" width="36">|com.tripadvisor.tripadvisor_49.5.apk <-- 49.3|28744498|28695346|
+|26|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.twitter.android.png" width="36">|com.twitter.android_9.61.0.apk <-- 9.58.2|36141840|35575484|
+|27|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.ubercab.png" width="36">|com.ubercab_4.442.10002.apk <-- 4.439.10002|69923232|64284150|
+|28|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.ximalaya.ting.android.png" width="36">|com.ximalaya.ting.android_9.0.66.3.apk <-- 9.0.62.3|115804845|113564876|
+|29|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.xunmeng.pinduoduo.png" width="36">|com.xunmeng.pinduoduo_6.30.0.apk <-- 6.29.1|30896833|30951567|
+|30|<img src="https://github.com/sisong/sfpatcher/raw/master/img/com.youdao.dict.png" width="36">|com.youdao.dict_9.2.29.apk <-- 9.2.28|110624682|110628778|
+|31|<img src="https://github.com/sisong/sfpatcher/raw/master/img/org.mozilla.firefox.png" width="36">|org.mozilla.firefox_105.2.0.apk <-- 105.1.0|83078464|83086656|
+|32|<img src="https://github.com/sisong/sfpatcher/raw/master/img/tv.danmaku.bili.png" width="36">|tv.danmaku.bili_7.1.0.apk <-- 7.0.0|104774723|104727005|
+   
+
+**changed test Program**:   
+**hdiffz ...** `-m-6` changed to `-m-2 -cache`, `-s-64` changed to `-s-16`   
+**hsynz ...** make `-s-2k` changed to `-s-1k`   
+& adding **hsynz p1**, **hsynz p8** make without compressor   
+**archive-patcher** v1.0, diff with `--generate --old {old} --new {new} --patch {pat}`,   
+  patch with `--apply --old {old} --patch {pat} --new {new}`   
+  NOTE: archive-patcher's delta file compressed by lzma2-9-16m, diff&patch time not include compress&decompress delta file's memory&time.   
+**sfpatcher -1 zstd** v1.1.1 diff with `-o-1 -c-zstd-21-23 -m-1 -step-3m -lp-512k -p-8 -cache -d {old} {new} {pat}`   
+& **sfpatcher -2 lzma2** diff with `-o-2 -c-lzma2-9-4m -m-1 -step-2m -lp-8m -p-8 -cache -d {old} {new} {pat}`   
+ sfpatcher patch with `-lp -p-8 {old} {pat} {new}`   
+**sfpatcher -1 clA zstd** v1.3.0 used `$sf_normalize -cl-A` normalized apks before diff   
+adding test hpatchz v4.6.9 & sfpatcher on Android, arm CPU Kirin980(2×A76 2.6G + 2×A76 1.92G + 4×A55 1.8G)   
+( [archive-patcher], [sfpatcher] optimized diff&patch between apk files )   
+
+**test result average**:
+|Program|compress|diff mem|speed|patch mem|max mem|speed|arm Kirin980|
+|:----|----:|----:|----:|----:|----:|----:|----:|
+|zstd --patch-from|53.15%|2251M|3.2MB/s|204M|599M|1266MB/s|
+|xdelta3|54.51%|422M|3.8MB/s|97M|100M|162MB/s|
+|xdelta3 +hpatchz|54.51%|422M|3.8MB/s|76M|87M|417MB/s|
+|hdiffz sw p1 -VCD|53.73%|288M|9.6MB/s|36M|36M|325MB/s|
+|hdiffz sw p8 -VCD|53.73%|459M|27.8MB/s|36M|36M|323MB/s|
+|bsdiff|53.84%|931M|1.2MB/s|218M|605M|52MB/s|
+|bsdiff +hpatchz -m|53.84%|931M|1.2MB/s|123M|316M|54MB/s|
+|bsdiff +hpatchz -s|53.84%|931M|1.2MB/s|19M|19M|51MB/s|
+|hdiffz p1 -BSD|53.70%|412M|7.2MB/s|19M|19M|53MB/s|
+|hdiffz p8 -BSD|53.72%|416M|15.5MB/s|19M|19M|53MB/s|
+||
+|hsynz p1|62.43%|4M|1533.5MB/s|4M|10M|236MB/s|
+|hsynz p8|62.43%|18M|2336.4MB/s|12M|18M|394MB/s|
+|hsynz p1 zlib|58.67%|5M|22.7MB/s|4M|11M|243MB/s|
+|hsynz p8 zlib|58.67%|29M|138.6MB/s|12M|19M|410MB/s|
+|hsynz p1 zstd|57.74%|534M|2.7MB/s|24M|28M|234MB/s|
+|hsynz p8 zstd|57.74%|3434M|13.4MB/s|24M|28M|390MB/s|
+||
+|hdiffz p1 zlib|53.22%|412M|8.8MB/s|10M|11M|827MB/s|343MB/s|
+|hdiffz p8 zlib|53.23%|415M|32.6MB/s|10M|11M|916MB/s|
+|hdiffz p1 lzma2|52.92%|429M|4.3MB/s|26M|27M|310MB/s|131MB/s|
+|hdiffz p8 lzma2|52.94%|464M|19.4MB/s|26M|27M|327MB/s|
+|hdiffz p1 zstd|53.04%|442M|5.7MB/s|25M|27M|1072MB/s|371MB/s|
+|hdiffz p8 zstd|53.05%|1164M|11.2MB/s|25M|28M|1104MB/s|
+|hdiffz w p8 lzma2|53.24%|426M|14.4MB/s|26M|27M|322MB/s|
+|hdiffz w p8 zstd|53.35%|1044M|9.3MB/s|24M|28M|1135MB/s|
+|hdiffz WD p1 lzma2|53.27%|417M|3.2MB/s|27M|27M|312MB/s|
+|hdiffz WD p8 lzma2|53.27%|426M|14.6MB/s|29M|29M|353MB/s|
+|hdiffz WD p1 zstd|53.38%|425M|3.9MB/s|25M|28M|1266MB/s|
+|hdiffz WD p8 zstd|53.38%|1045M|9.4MB/s|22M|30M|1877MB/s|
+||
+|hdiffz s p1 zlib|53.73%|100M|27.0MB/s|9M|11M|780MB/s|
+|hdiffz s p8 zlib|53.73%|104M|97.1MB/s|9M|11M|885MB/s|
+|hdiffz s p1 lzma2|53.30%|193M|6.5MB/s|25M|27M|296MB/s|
+|hdiffz s p8 lzma2|53.30%|312M|32.4MB/s|25M|27M|317MB/s|
+|hdiffz s p1 zstd|53.44%|218M|10.3MB/s|24M|27M|1021MB/s|
+|hdiffz s p8 zstd|53.44%|1049M|14.3MB/s|23M|28M|1091MB/s|
+|hdiffz sw p8 lzma2|53.26%|302M|22.4MB/s|26M|27M|322MB/s|
+|hdiffz sw p8 zstd|53.37%|1044M|12.1MB/s|25M|28M|1086MB/s|
+|hdiffz sWD p1 lzma2|53.29%|196M|4.7MB/s|27M|27M|315MB/s|
+|hdiffz sWD p8 lzma2|53.29%|303M|23.1MB/s|29M|29M|352MB/s|
+|hdiffz sWD p1 zstd|53.41%|222M|6.5MB/s|25M|28M|1281MB/s|
+|hdiffz sWD p8 zstd|53.41%|1045M|12.2MB/s|21M|30M|1874MB/s|
+||
+|archive-patcher|31.65%|1448M|0.9MB/s|558M|587M|14MB/s|
+|sfpatcher-1 p1 zstd|31.08%|818M|2.3MB/s|15M|19M|201MB/s|92MB/s|
+|sfpatcher-1 p8 zstd|31.07%|1025M|4.6MB/s|18M|25M|424MB/s|189MB/s|
+|sfpatcher-2 p1 lzma2|24.11%|976M|2.1MB/s|15M|20M|37MB/s|19MB/s|
+|sfpatcher-2 p8 lzma2|24.15%|968M|5.0MB/s|20M|26M|108MB/s|45MB/s|
+|sfpatcher-1 p1 clA zstd|21.72%|1141M|2.5MB/s|19M|22M|85MB/s|63MB/s|
+|sfpatcher-1 p8 clA zstd|21.74%|1156M|5.4MB/s|26M|29M|240MB/s|129MB/s|
+    
+
+---
+## Contact
+housisong@hotmail.com  
+
+# [HDiffPatch]
+[![release](https://img.shields.io/badge/release-v5.1.3-blue.svg)](https://github.com/sisong/HDiffPatch/releases) 
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/sisong/HDiffPatch/blob/master/LICENSE) 
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-blue.svg)](https://github.com/sisong/HDiffPatch/pulls)
+[![+issue Welcome](https://img.shields.io/github/issues-raw/sisong/HDiffPatch?color=green&label=%2Bissue%20welcome)](https://github.com/sisong/HDiffPatch/issues)   
+[![release](https://img.shields.io/github/downloads/sisong/HDiffPatch/total?color=blue)](https://github.com/sisong/HDiffPatch/releases)
+[![Build Status](https://github.com/sisong/HDiffPatch/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/sisong/HDiffPatch/actions?query=branch%3Amaster)
+[![Build status](https://ci.appveyor.com/api/projects/status/t9ow8dft8lt898cv/branch/master?svg=true)](https://ci.appveyor.com/project/sisong/hdiffpatch/branch/master)   
+ 中文版 | [english](README.md)   
+
+[HDiffPatch] 是一个C\C++库和命令行工具，用于在二进制文件或目录(文件夹)之间执行 **diff**(创建补丁) 和 **patch**(打补丁)；跨平台、运行速度快、创建的补丁小、支持巨大的文件并且diff和patch时都可以控制内存占用量。   
+
+[HDiffPatch] 定义了自己的补丁包格式，同时这个库也完全兼容了 [bsdiff4] 和 [endsley/bsdiff] 的补丁包格式，并[兼容](https://github.com/sisong/HDiffPatch/issues/369#issuecomment-1869798843)了 [open-vcdiff] 和 [xdelta3] 的补丁包格式 [VCDIFF(RFC 3284)]。   
+
+如果你需要在嵌入式系统(MCU、NB-IoT)等设备上进行增量更新(OTA), 可以看看例子 [HPatchLite], 配合 [tinyuz] 解压缩器可以在1KB内存的设备上运行! HPatchLite也支持一种简单的原地更新(inplace-patch)实现，用以支持存储受限的设备。   
+
+需要更新你自己的安卓apk? 需要对Jar或Zip文件执行 diff 和 patch ? 可以试试 [ApkDiffPatch], 可以创建更小的补丁!  注意: *ApkDiffPath 不能被安卓应用商店作为增量更新所用，因为该算法要求在diff前对apk文件进行重新签名。*   
+
+[sfpatcher] 不要求对apk文件进行重新签名 (类似 [archive-patcher])，是为安卓应用商店专门设计优化的算法，可以针对apk创建更小的补丁，patch速度是 archive-patcher 的xx倍，并且只需要O(1)内存。   
+
+如果你没有旧版本的数据(或者旧版本非常多或者被修改)，因此不能提前创建好补丁包。
+那你可以看看使用同步算法来进行增量更新的例子 [hsynz] (类似 [zsync])，新版本只需要发布处理一次，
+然后旧版本数据的拥有者们可以根据获得的新版本的信息自己执行diff和patch。
+hsynz 支持 zstd 压缩算法并且比 zsync 速度快得多；而且可以兼容 zsync 的文件格式。   
+另外，如果你本地有新版本数据而没有旧版本的数据，但可以拿到旧版本数据的hash证书文件(.hsyni)，
+那也可以创建出一个 hpatchz 格式的补丁(使用场景类似 [rsync])；见 [hsynz] 中的 demo 命令行程序 **hsign_diff**。   
+   
+注意: *本库不处理文件元数据，如文件最后写入时间、权限、链接文件等。对于这个库，文件就像一个字节流；如果需要您可以扩展此库或使用其他工具。*   
+   
+
+[HDiffPatch]: https://github.com/sisong/HDiffPatch
+[hsynz]: https://github.com/sisong/hsynz
+[ApkDiffPatch]: https://github.com/sisong/ApkDiffPatch
+[sfpatcher]: https://github.com/sisong/sfpatcher
+[HPatchLite]: https://github.com/sisong/HPatchLite
+[tinyuz]: https://github.com/sisong/tinyuz
+[bsdiff4]: http://www.daemonology.net/bsdiff/
+[endsley/bsdiff]: https://github.com/mendsley/bsdiff
+[xdelta3]: https://github.com/jmacd/xdelta
+[open-vcdiff]: https://github.com/google/open-vcdiff
+[archive-patcher]: https://github.com/google/archive-patcher
+[zsync]: http://zsync.moria.org.uk
+[rsync]: https://github.com/RsyncProject/rsync
+[VCDIFF(RFC 3284)]: https://www.rfc-editor.org/rfc/rfc3284
+
+---
+## 二进制发布包
+[从 release 下载](https://github.com/sisong/HDiffPatch/releases) : 命令行程序分别运行在 Windows、Linux、MacOS操作系统。 .so库文件用于安卓。   
+用命令行创建一个补丁:   
+`$hdiffz oldPath newPath outDiffFile -WD -s-64`   
+提示：如果想获得更精确的匹配(可能占用更多内存)可以试试将 `-s-64` 改为 `-m-4`   
+打补丁:   
+`$hpatchz oldPath diffFile outNewPath`   
+提示：`-WD`格式支持多线程加快patch速度，比如添加`-p-5`参数（HDD磁盘上不推荐开启多线程）。
+
+## 自己编译
+```
+git clone --recurse-submodules https://github.com/sisong/HDiffPatch5.git <code_dir>
+cd <code_dir>
+```
+或者
+```
+cd <code_dir>
+git clone https://github.com/sisong/HDiffPatch.git  HDiffPatch
+git clone https://github.com/sisong/libmd5.git  libmd5
+git clone https://github.com/sisong/xxHash.git  xxHash
+git clone https://github.com/sisong/lzma.git  lzma
+git clone https://github.com/sisong/zstd.git  zstd
+git clone https://github.com/sisong/zlib.git  zlib
+git clone https://github.com/sisong/libdeflate.git  libdeflate
+git clone https://github.com/sisong/bzip2.git  bzip2
+```
+
+### Linux or MacOS ###
+```
+cd HDiffPatch
+make -j
+```
+在MacOS系统上,也可以使用 [`xcode`](https://developer.apple.com/xcode) 打开 `HDiffPatch/builds/xcode/HDiffPatch.xcworkspace` 来编译。   
+   
+### Windows ###
+使用 [`Visual Studio`](https://visualstudio.microsoft.com) 打开 `HDiffPatch/builds/vc/HDiffPatch.sln` 来编译。
+   
+### libhpatchz.so for Android ###   
+* 安装 [Android NDK](https://developer.android.google.cn/ndk/downloads)
+* `$ cd HDiffPatch/builds/android_ndk_jni_mk`
+* `$ build_libs.sh`  (或者 Windows下执行 `$ build_libs.bat`, 就可以得到 \*.so 安卓库了)
+* 在你的安卓项目中添加 `com/github/sisong/HPatch.java` (所在路径 `HDiffPatch/builds/android_ndk_jni_mk/java/`) 和 .so 文件， java 代码就可以调用 libhpatchz.so 中的 patch 函数了。
+   
+
+---
+   
+## diff 命令行用法和参数说明：
+创建新旧版本间的补丁： **hdiffz** [options] **oldPath newPath outDiffFile**   
+压缩一个文件或文件夹： **hdiffz** [-c-...]  **"" newPath outDiffFile**   
+测试补丁是否正确： **hdiffz**    -t     **oldPath newPath testDiffFile**   
+补丁使用新的压缩插件另存： **hdiffz** [-c-...]  **diffFile outDiffFile**   
+显示补丁的信息: **hdiffz** -info **diffFile**   
+创建该版本的校验清单： **hdiffz** [-g#...] [-C-checksumType] **inputPath -M#outManifestTxtFile**   
+校验输入数据后创建补丁： **hdiffz** [options] **-M-old#oldManifestFile -M-new#newManifestFile oldPath newPath outDiffFile**   
+```
+  oldPath、newPath、inputPath 可以是文件或文件夹, 
+  oldPath可以为空, 输入参数为 ""
+选项:
+  -m[-matchScore]
+      默认选项; 所有文件都会被加载到内存; 一般生成的补丁文件比较小;
+      需要的内存大小:(新版本文件大小+ 旧版本文件大小*5(或*9 当旧版本文件大小>=2GB时))+O(1);
+      匹配分数matchScore>=0,默认为4,二进制数据时推荐设置为0到4,文件数据时推荐4--9等,跟输入
+      数据的可压缩性相关,一般输入数据的可压缩性越大,这个值就可以越大。
+  -s[-matchBlockSize]
+      所有文件当作文件流加载;一般速度比较快;
+      需要的内存大小: O(旧版本文件大小*16/matchBlockSize+matchBlockSize*5*parallelThreadNumber);
+      匹配块大小matchBlockSize>=4, 默认为64, 推荐16,32,48,1k,64k,1m等;
+      一般匹配块越大,内存占用越小,速度越快,但补丁包可能变大。
+  -block-fastMatchBlockSize
+      必须和-m配合使用;
+      在使用较慢的逐字节匹配之前使用基于块的快速匹配, 默认-block-1k;
+      如果设置为-block-0，意思是关闭基于块的提前匹配；
+      快速块匹配大小fastMatchBlockSize>=4, 推荐128,4k,64k等;
+      如果新版本和旧版本相同数据比较多,那diff速度就会比较快,并且减少内存占用,
+      但有很小的可能补丁包会稍微变大。
+  -cache
+      必须和-m配合使用;
+      给较慢的匹配开启一个大型缓冲区,来加快匹配速度(不影响补丁大小), 默认不开启;
+      如果新版本和旧版本不相同数据比较多,那diff速度就会比较快;
+      该大型缓冲区最大占用O(旧版本文件大小)的内存, 并且需要较多的时间来创建(从而可能降低diff速度)。
+  -w[-oldWinSize-segSize]
+      窗口模式diff, 优化patch时old data的读取访问;
+        在 -m 模式下配合使用, 补丁文件会稍变大, 在 -s 模式下, 补丁文件很可能更小;
+        如果增大oldWinSize或减小segSize, 补丁文件会更小, 但diff和patch速度可能会变慢。
+      oldWinSize: old data上最大的窗口字节数, 默认 -w-2m;
+        对大文件, 推荐 -w-4m-128k, -w-16m-256k 等。
+      segSize: 窗口匹配的初始数据粒度, 默认为 oldWinSize/64;
+        推荐 oldWinSize/128 <= segSize <= oldWinSize/4。
+  -WD[-stepSize]                (需要 v5.0 版本 patcher)
+      创建窗口diff格式(HDIFFW26), 优化patch时old data读取访问;
+      推荐作为主要的diff格式; patch时支持边下载边patch! 并支持多线程patch!
+      需要窗口模式diff, 如果没有设置则自动启用-w-2m;
+      默认压缩算法为zstd, 可以通过-c-no关闭压缩;
+      默认checksum为xxh128, 可以通过-C-no关闭checksum;
+      stepSize>=(1024*4), 默认 -WD-256k, 推荐128k,512k等。
+  -SD[-stepSize]
+      创建单压缩流的补丁文件(HDIFFSF20格式), 这样patch时就只需要一个解压缩缓冲区, 并且可以
+      支持边下载边patch, 并支持多线程patch; 压缩步长stepSize>=(1024*4), 默认为256k, 推荐64k,2m等。
+  -BSD
+      创建一个和bsdiff4兼容的补丁, 不支持参数为文件夹。
+      也支持和-SD选项一起运行(不使用其stepSize), 从而创建单压缩流的补丁文件，
+      兼容endsley/bsdiff格式 (https://github.com/mendsley/bsdiff)。
+  -VCD[-compressLevel[-dictSize]]
+      创建一个标准规范VCDIFF格式的补丁, 不支持参数为文件夹。
+      默认输出补丁不带压缩, 格式和 $open-vcdiff ... 或 $xdelta3 -S -e -n ... 命令输出的补丁格式兼容；
+      如果设置了压缩级别compressLevel, 那输出格式和 $xdelta3 -S lzma -e -n ...命令输出的补丁格式兼容；
+      压缩输出时补丁文件使用7zXZ(xz,lzma)算法压缩, compressLevel可以选择0到9, 默认级别7；
+      压缩字典大小dictSize可以设置为 4096, 4k, 4m, 16m等, 默认为8m
+      支持多线程并行压缩。
+      注意: 默认的 diffFile 输出使用了较大的源窗口大小！
+        需要使用 -w[-oldWinSize-segSize-newWinSize] 来设置 源/分段/目标窗口大小。
+  -p-parallelThreadNumber
+      设置线程数parallelThreadNumber>1时,开启多线程并行模式;
+      默认为4;需要占用较多的内存。
+  -p-search-searchThreadNumber
+      默认情况下搜索线程数searchThreadNumber的值和parallelThreadNumber相同;
+      旧文件在HDD硬盘上时的警告：在使用-s-matchBlockSize 或 -block-fastMatchBlockSize(和-m配合时)时,
+        多线程搜索需要频繁的随机磁盘读取,这可能会导致速度变慢；这时就需要关闭(searchThreadNumber<=1)多
+        线程搜索模式或者降低搜索线程数searchThreadNumber的值!
+  -c-compressType[-compressLevel]
+      设置补丁数据使用的压缩算法和压缩级别等, 默认不压缩;
+      开启 -WD 格式时，默认开启了 zstd 压缩算法;
+      补丁另存时,使用新的压缩参数设置来输出新补丁;
+      支持的压缩算法、压缩级别和字典大小等:
+        -c-no                           关闭压缩
+        -c-zlib[-{1..9}[-dictBits]]     默认级别 9
+            压缩字典比特数dictBits可以为9到15, 默认为15。
+            支持多线程并行压缩,很快！
+        -c-ldef[-{1..12}]               默认级别 12
+            输出压缩数据格式兼容于-c-zlib, 但比zlib压缩得更快或压缩得更小;
+            使用了libdeflate压缩算法，且压缩字典比特数dictBits始终为15。
+            支持多线程并行压缩,很快！
+        -c-bzip2[-{1..9}]               (或 -bz2) 默认级别 9
+        -c-pbzip2[-{1..9}]              (或 -pbz2) 默认级别 8
+            支持并行压缩,生成的补丁和-c-bzip2的输出格式稍有不同。
+        -c-lzma[-{0..9}[-dictSize]]     默认级别 7
+            压缩字典大小dictSize可以设置为 4096, 4k, 4m, 128m等, 默认为8m
+            支持2个线程并行压缩。
+        -c-lzma2[-{0..9}[-dictSize[-blockSize]]]    默认级别 7
+            压缩字典大小dictSize可以设置为 4096, 4k, 4m, 128m等, 默认为8m
+            1m<=blockSize<=256m, 默认 0 (自动) ...
+              当需要多线程并行解压时，推荐设置blockSize和dictSize相等。
+            支持多线程并行压缩,很快。
+            警告: lzma和lzma2是不同的压缩编码格式。
+        -c-zstd[-{0..22}[-dictBits]]    默认级别 20
+            压缩字典比特数dictBits 可以为10到30, 默认为23。
+            支持多线程并行压缩,较快(但内存占用会比较大)。
+  -C-checksumType
+      设置数据校验算法, 文件夹间diff时默认为fadler64; 而窗口diff时默认为xxh128;
+      支持的校验选项:
+        -C-no                   不校验
+        -C-crc32
+        -C-fadler64
+        -C-md5
+        -C-xxh3                 (需要 v4.12版本 patch端)
+        -C-xxh128               推荐 (需要 v4.12版本 patch端)
+  -n-maxOpenFileNumber
+      为文件夹间的-s模式diff设置最大允许同时打开的文件数;
+      maxOpenFileNumber>=16, 默认为48; 合适的限制值可能不同系统下不同。
+  -g#ignorePath[#ignorePath#...]
+      为文件夹间的diff设置忽略路径(路径可能是文件或文件夹); 忽略路径列表的格式如下:
+        #.DS_Store#desktop.ini#*thumbs*.db#.git*#.svn/#cache_*/00*11/*.tmp
+      # 意味着路径名称之间的间隔; (如果名称中有“#”号, 需要改写为“#:” )
+      * 意味着匹配名称中的任意一段字符; (如果名称中有“*”号, 需要改写为“*:” )
+      / 如果该符号放在名称末尾,意味着匹配文件夹(包括文件夹内的所有文件与子目录);
+  -g-old#ignorePath[#ignorePath#...]
+      为文件夹间的diff设置忽略旧版本的路径;
+      如果旧版本中的某个文件数据可以被运行中的程序改动,那可以将该文件放到该忽略列表中;
+  -g-new#ignorePath[#ignorePath#...]
+      为文件夹间的diff设置忽略新版本的路径;
+      一般情况下,该列表应该是空的吧?
+  -M#outManifestTxtFile
+      创建inputPath的校验清单文件; 该输出文件是一个文本文件, 保存着inputPath中所有
+      文件和文件夹的信息; 该文件被用于manifest diff, 支持diff之前重新校验数据的正确性;
+      可用于确定历史版本的数据没有被篡改!
+  -M-old#oldManifestFile
+      设置oldPath的清单文件oldManifestFile; 如果没有oldPath,那就不需要设置-M-old;
+  -M-new#newManifestFile
+      设置newPath的清单文件newManifestFile;
+  -D  强制执行文件夹间的diff, 即使输入的是2个文件；
+      默认情况下oldPath或newPath有一个是文件夹时才会执行文件夹间的diff。
+  -neq
+      打开检查: 如果newPath和oldPath的数据都相同，则返回错误；
+      默认不执行该相等检查。
+  -d  只执行diff, 不要执行patch检查, 默认会执行patch检查.
+  -t  只执行patch检查, 检查是否 patch(oldPath,testDiffFile)==newPath ?
+  -f  强制文件写覆盖, 忽略输出的路径是否已经存在;
+      默认不执行覆盖, 如果输出路径已经存在, 直接返回错误;
+      如果设置了-f,但路径已经存在并且是一个文件夹, 那么会始终返回错误。
+  --patch
+      切换到 hpatchz 模式; 可以支持hpatchz命令行的相关参数和功能。
+  -info
+      显示补丁的信息。
+  -v  输出程序版本信息。
+  -h 或 -?
+      输出命令行帮助信息 (该说明)。
+```
+   
+## patch 命令行用法和参数说明：  
+打补丁： **hpatchz** [options] **oldPath diffFile outNewPath**   
+解压缩一个文件或文件夹： **hpatchz** [options] **"" diffFile outNewPath**   
+显示补丁的信息: **hpatchz** -info **diffFile**   
+创建一个自释放包： **hpatchz** [-X-exe#selfExecuteFile] **diffFile -X#outSelfExtractArchive**   
+  (将目标平台的hpatchz可执行文件和补丁包文件合并成一个可执行文件, 称作自释放包SFX)   
+执行一个自释放包： **selfExtractArchive** [options] **oldPath -X outNewPath**   
+  (利用自释放包来打补丁,将包中自带的补丁数据应用到oldPath上, 合成outNewPath)   
+执行一个自解压包： **selfExtractArchive**  (等价于：$selfExtractArchive -f {""|".\"} -X "./")
+```
+  oldPath可以为空, 输入参数为 ""
+选项:
+  -s[-cacheSize]
+      默认推荐选项,并且默认设置为-s-8m; oldPath所有文件被当作文件流来加载;
+      cacheSize可以设置为262144 或 256k, 64m, 512m 等
+      如果diffFile是窗口补丁文件(用hdiffz -WD-stepSize -w-oldWinSize所创建)，
+        那需要的内存大小: (cacheSize+ oldWinSize+stepSize + 1*解压缩缓冲区)+O(1);
+      如果diffFile是单压缩流的补丁文件(用hdiffz -SD-stepSize所创建)，
+        那需要的内存大小: (cacheSize+ stepSize + 1*解压缩缓冲区)+O(1);
+      如果diffFile是用hdiffz默认压缩格式所创建，
+        那需要的内存大小: (cacheSize + 4*解压缩缓冲区)+O(1);
+      如果diffFile是用hdiffz -BSD、bsdiff4、hdiffz -VCD所创建，
+        那需要的内存大小: (cacheSize + 3*解压缩缓冲区)+O(1);
+      如果diffFile是用hdiffz -VCD -w,xdelta3,open-vcdiff所创建，
+        那需要的内存大小: (cacheSize + 源窗口大小+目标窗口大小 + 3*解压缩缓冲区)+O(1)。
+  -m  需要时oldPath所有文件数据被加载到内存中;
+      如果diffFile是窗口补丁文件(用hdiffz -WD-stepSize -w-oldWinSize所创建)，
+        那需要的内存大小: (oldWinSize + stepSize + 1*解压缩缓冲区)+O(1);
+      如果diffFile是单压缩流的补丁文件(用hdiffz -SD-stepSize所创建)，
+        那需要的内存大小: (oldFileSize+ stepSize + 1*解压缩缓冲区)+O(1);
+      如果diffFile是用hdiffz默认压缩格式所创建，
+        那需要的内存大小: (oldFileSize + 4*解压缩缓冲区)+O(1);
+      如果diffFile是用hdiffz -BSD、bsdiff4所创建，
+        那需要的内存大小: (oldFileSize + 3*解压缩缓冲区);
+      如果diffFile是VCDIFF格式补丁文件(用hdiffz -VCD、hdiffz -VCD -w、xdelta3、open-vcdiff所创建)，
+        那需要的内存大小: (源窗口大小+目标窗口大小 + 3*解压缩缓冲区)+O(1)。
+  -p-parallelThreadNumber
+      设置线程数 parallelThreadNumber>1 时,开启多线程并行模式;
+      当前支持单压缩流补丁文件(用hdiffz -SD-stepSize创建)和window diff格式补丁文件(用hdiffz -WD所创建);
+      可以设置值 1..5, 默认 -p-1 (即单线程)!
+  -p-dec-decThreadNumber
+      如果设置线程数 decThreadNumber>1 时，开启多线程并行解压缩模式, 默认 -p-dec-1 (即单线程)!
+      当前只支持 lzma2 并带有blockSize压缩的补丁包; 注意: 并行解压缩执行时需要较多的内存!
+  -C-checksumSets
+      为窗口补丁、文件夹补丁、VCDIFF补丁设置校验方式, 默认设置为 -C-new-copy;
+      校验设置支持(可以多选):
+        -C-no           不执行校验;
+        -C-new          校验有修改过的新版本的文件;
+        -C-diff         校验补丁数据; (VCDIFF不支持)
+        -C-old          校验引用到的旧版本的文件; (VCDIFF不支持)
+        -C-copy         校验从旧版本直接copy到新版本的文件; (仅文件夹patch)
+        -C-all          等价于: -C-new-copy-diff-old;
+  -n-maxOpenFileNumber
+      为文件夹间的-s模式patch设置最大允许同时打开的文件数;
+      maxOpenFileNumber>=8, 默认为24; 合适的限制值可能不同系统下不同。
+  -f  强制文件写覆盖, 忽略输出的路径是否已经存在;
+      默认不执行覆盖, 如果输出路径已经存在, 直接返回错误;
+      该模式支持oldPath和outNewPath为相同路径!(patch到一个临时路径,完成后再覆盖回old)
+      如果设置了-f,但outNewPath已经存在并且是一个文件:
+        如果patch输出一个文件, 那么会执行写覆盖;
+        如果patch输出一个文件夹, 那么会始终返回错误。
+      如果设置了-f,但outNewPath已经存在并且是一个文件夹:
+        如果patch输出一个文件, 那么会始终返回错误;
+        如果patch输出一个文件夹, 那么会执行写覆盖, 但不会删除文件夹中已经存在的无关文件。
+  -info
+      显示补丁的信息。
+  -v  输出程序版本信息。
+  -h 或 -?
+      输出命令行帮助信息 (该说明)。
+```
+   
+---
+## 库 API 使用说明:
+**diff**和**patch** 函数在文件: `libHDiffPatch/HDiff/diff.h` & `libHDiffPatch/HPatch/patch.h`   
+**dir_diff()** 和 **dir patch** 在: `dirDiffPatch/dir_diff/dir_diff.h` & `dirDiffPatch/dir_patch/dir_patch.h`   
+### 使用方式:
+* **create diff**(in newData,in oldData,out diffData);
+   发布 diffData 来升级 oldData。  
+* **patch**(out newData,in oldData,in diffData);
+   ok，得到了 newData。 
+### v1 API, 未压缩补丁:
+* **create_diff()**
+* **patch()**
+* **patch_stream()**
+* **patch_stream_with_cache()**
+### v2 API, 压缩的补丁包 (HDIFF13):
+* **create_compressed_diff()**
+* **create_compressed_diff_stream()**
+* **resave_compressed_diff()**
+* **patch_decompress()**
+* **patch_decompress_with_cache()**
+* **patch_decompress_mem()**
+### v3 API, 在文件夹间 **diff**&**patch** (HDIFF19):
+* **dir_diff()**
+* **TDirPatcher_\*()** functions with **struct TDirPatcher**
+### v4 API, 单压缩流补丁包 (HDIFFSF20):
+* **create_single_compressed_diff()**
+* **create_single_compressed_diff_stream()**
+* **resave_single_compressed_diff()**
+* **patch_single_stream()**
+* **patch_single_stream_mem()**
+* **patch_single_compressed_diff()**
+* **patch_single_stream_diff()**
+### v5 API, 窗口补丁包 (HDIFFW26):
+* **create_window_diff()**
+* **patch_window_diff()**
+* **resave_window_diff()**
+#### hpatch lite API,  为 MCU,NB-IoT... 优化了的 hpatch (例子 [HPatchLite]): 
+* **create_lite_diff()**
+* **hpatch_lite_open()**
+* **hpatch_lite_patch()**
+* **create_inplaceB_lite_diff()**
+* **hpatchi_inplace_open()**
+* **hpatchi_inplaceB()**
+#### bsdiff ([bsdiff4] & [endsley/bsdiff]) 兼容包装 API:
+* **create_bsdiff()**
+* **create_bsdiff_stream()** 
+* **bspatch_with_cache()**
+#### vcdiff ([open-vcdiff] & [xdelta3]) 兼容包装 API: 
+* **create_vcdiff()**
+* **create_vcdiff_stream()**
+* **vcpatch_with_cache()**
+#### hsynz API, 同步 diff&patch (例子 [hsynz]): 
+* **create_sync_data()**
+* **create_dir_sync_data()**
+* **sync_patch...()**
+* **sync_local_diff...()**
+* **sync_local_patch...()**
+* **create_hdiff_by_sign()** (应用补丁时用 patch_single_stream(), 场景类似[rsync])
+#### [zsync] 兼容包装 API, (例子 [hsynz]): 
+* **create_zsync_data()**
+* **zsync_patch...()**
+* **zsync_local_diff...()**
+* **zsync_local_patch...()**
+
+---
+## [HDiffPatch] vs [bsdiff4] & [xdelta3]:
+测试用例([从 OneDrive 下载](https://1drv.ms/u/s!Aj8ygMPeifoQgULlawtabR9lhrQ8)):   
+| |newFile <-- oldFile|newSize|oldSize|
+|----:|:----|----:|----:|
+|1|7-Zip_22.01.win.tar <-- 7-Zip_21.07.win.tar|5908992|5748224|
+|2|Chrome_107.0.5304.122-x64-Stable.win.tar <-- 106.0.5249.119|278658560|273026560|
+|3|cpu-z_2.03-en.win.tar <-- cpu-z_2.02-en.win.tar|8718336|8643072|
+|4|curl_7.86.0.src.tar <-- curl_7.85.0.src.tar|26275840|26030080|
+|5|douyin_1.5.1.mac.tar <-- douyin_1.4.2.mac.tar|407940608|407642624|
+|6|Emacs_28.2-universal.mac.tar <-- Emacs_27.2-3-universal.mac.tar|196380160|257496064|
+|7|FFmpeg-n_5.1.2.src.tar <-- FFmpeg-n_4.4.3.src.tar|80527360|76154880|
+|8|gcc_12.2.0.src.tar <-- gcc_11.3.0.src.tar|865884160|824309760|
+|9|git_2.33.0-intel-universal-mavericks.mac.tar <-- 2.31.0|73302528|70990848|
+|10|go_1.19.3.linux-amd64.tar <-- go_1.19.2.linux-amd64.tar|468835840|468796416|
+|11|jdk_x64_mac_openj9_16.0.1_9_openj9-0.26.0.tar <-- 9_15.0.2_7-0.24.0|363765760|327188480|
+|12|jre_1.8.0_351-linux-x64.tar <-- jre_1.8.0_311-linux-x64.tar|267796480|257996800|
+|13|linux_5.19.9.src.tar <-- linux_5.15.80.src.tar|1269637120|1138933760|
+|14|Minecraft_175.win.tar <-- Minecraft_172.win.tar|166643200|180084736|
+|15|OpenOffice_4.1.13.mac.tar <-- OpenOffice_4.1.10.mac.tar|408364032|408336896|
+|16|postgresql_15.1.src.tar <-- postgresql_14.6.src.tar|151787520|147660800|
+|17|QQ_9.6.9.win.tar <-- QQ_9.6.8.win.tar|465045504|464837120|
+|18|tensorflow_2.10.1.src.tar <-- tensorflow_2.8.4.src.tar|275548160|259246080|
+|19|VSCode-win32-x64_1.73.1.tar <-- VSCode-win32-x64_1.69.2.tar|364025856|340256768|
+|20|WeChat_3.8.0.41.win.tar <-- WeChat_3.8.0.33.win.tar|505876992|505018368|
+   
+
+**测试 PC**: Windows11, CPU R9-7945HX, SSD PCIe4.0x4 4T, DDR5 5200MHz 32Gx2   
+**参与测试的程序和版本**: HDiffPatch5.0.1, hsynz1.1.0, BsDiff4.3, xdelta3.1, zstd1.5.7  
+**参与测试的程序的参数**:   
+**zstd --patch-from** diff with `--ultra -21 --long=24 -f --patch-from={old} {new} -o {pat}`   
+ zstd patch with `-d -f --memory=2047MB --patch-from={old} {pat} -o {new}`  
+**xdelta3** diff with `-S lzma -e -9 -n -f -s {old} {new} {pat}`   
+ xdelta3 patch with `-n -d -f -s {old} {pat} {new}`   
+ & adding **hpatchz** test: `hpatchz -f {old} {xdelta3-pat} {new}`   
+**xdelta3 -B** diff with `-S lzma -B {oldSize} -e -9 -n -f -s {old} {new} {pat}`   
+xdelta3 -B patch with `-B {oldSize} -d -f -s {old} {pat} {new}`   
+ & adding **hpatchz** test: `hpatchz -f {old} {xdelta3-B-pat} {new}`   
+**bsdiff** diff with `{old} {new} {pat}`   
+ bspatch patch with `{old} {new} {pat}`   
+ & adding **hpatchz** test: `hpatchz -m -f {old} {bsdiff-pat} {new}`   
+ & adding **hpatchz** test: `hpatchz -s -f {old} {bsdiff-pat} {new}`   
+**hdiffz -BSD** diff with `-m-6 -BSD -d -f -p-1 {old} {new} {pat}`   
+**hdiffz zlib** diff with `-m-6 -SD -d -f -p-1 -c-zlib-9 {old} {new} {pat}`   
+**hdiffz lzma2** diff with `-m-6 -SD -d -f -p-1 -c-lzma2-9-16m {old} {new} {pat}`   
+**hdiffz zstd** diff with `-m-6 -SD -d -f -p-1 -c-zstd-21-24 {old} {new} {pat}`   
+**hdiffz

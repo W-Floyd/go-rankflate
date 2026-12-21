@@ -3,6 +3,7 @@ package gotable
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/W-Floyd/go-rankflate/internal/core"
 	gzip "github.com/W-Floyd/go-rapidgzip"
@@ -24,28 +25,53 @@ func (GoTableModel) Valid(p core.Params) bool {
 	return p.Table >= 0 && p.Table < len(goTables) && p == core.Params{Model: ModelGoTable, Table: p.Table}
 }
 
+// levelRank orders levels whose encoders coincide on a sample: the
+// default (6) first, then BestCompression and BestSpeed; tables 0 and 1
+// are level 1.
+func levelRank(level int) int {
+	if level == 0 {
+		level = 1
+	}
+	return [...]int{0, 2, 8, 7, 6, 3, 0, 4, 5, 1}[level]
+}
+
 // recognizePieces bounds the replay: enough to tell, without Detect's
 // halving over the zlib family.
 const recognizePieces = 3
 
 func (GoTableModel) Recognize(pc *core.Parsed, bound int) (core.Params, int, int, bool) {
-	var best core.Params
-	bestMiss, bestTok := 0, 0
-	found := false
-	s := newSample(pc)
+	type result struct{ table, misses, tokens int }
+	var tied []result // the best so far, all of them
+	s := newSample(pc, recognizePieces*pieceBytes/4)
 	for ti := range goTables {
-		g := &goTables[ti]
-		misses, tokens, ok := replay(g, pc, s, bound)
-		if !ok {
+		misses, tokens, ok := replay(&goTables[ti], pc, s, bound)
+		if !ok || len(tied) > 0 && misses > tied[0].misses {
 			continue
 		}
-		if !found || misses < bestMiss {
-			best, bestMiss, bestTok, found = core.Params{Model: ModelGoTable, Table: ti}, misses, tokens, true
-			bound = misses
+		if len(tied) > 0 && misses < tied[0].misses {
+			tied = tied[:0]
+		}
+		tied = append(tied, result{ti, misses, tokens})
+		bound = misses
+	}
+	if len(tied) == 0 {
+		return core.Params{}, 0, 0, false
+	}
+	if len(tied) > 1 {
+		// Encoders coinciding on the sample: replayed on all of it, where
+		// they may part; else the more common level.
+		all := newSample(pc, math.MaxInt)
+		for i := range tied {
+			tied[i].misses, tied[i].tokens, _ = replay(&goTables[tied[i].table], pc, all, -1)
 		}
 	}
-	clean := found && bestMiss == 0 && bestTok >= 32
-	return best, bestMiss, bestTok, clean
+	best := tied[0]
+	for _, r := range tied[1:] {
+		if r.misses < best.misses || r.misses == best.misses && levelRank(goTables[r.table].Level) < levelRank(goTables[best.table].Level) {
+			best = r
+		}
+	}
+	return core.Params{Model: ModelGoTable, Table: best.table}, best.misses, best.tokens, best.misses == 0 && best.tokens >= 32
 }
 
 // sample is the start of a chunk's tokens, by position, for replays.
@@ -54,11 +80,13 @@ type sample struct {
 	toks   []gzip.Token
 	stored [][2]int // the stored blocks' plain text, which has no tokens
 	last   int      // the end of the plain text sampled
-	lazy   bool     // the blocks could be deflateLazy's (lazyShaped)
+	shaped [5]bool  // by style: the blocks could be a whole-chunk encoder's
 }
 
-func newSample(pc *core.Parsed) *sample {
-	s := &sample{last: pc.Window, lazy: lazyShaped(pc)}
+// newSample takes pc's tokens up to about limit of them.
+func newSample(pc *core.Parsed, limit int) *sample {
+	s := &sample{last: pc.Window}
+	s.shaped[3], s.shaped[4] = pieceShaped(pc, pieceTokens(3)), pieceShaped(pc, pieceTokens(4))
 	pos := pc.Window
 	var toks []gzip.Token
 	for _, b := range pc.Blocks {
@@ -73,7 +101,7 @@ func newSample(pc *core.Parsed) *sample {
 			pos += core.TokenLen(t)
 		}
 		s.last = pos
-		if len(s.toks) > recognizePieces*pieceBytes/4 {
+		if len(s.toks) > limit {
 			break
 		}
 	}
@@ -101,12 +129,12 @@ func replay(g *goTable, pc *core.Parsed, s *sample, bound int) (misses, tokens i
 		tokens++
 		return bound >= 0 && misses > bound
 	}
-	if g.Style == 3 {
-		if !s.lazy {
+	if g.Style >= 3 {
+		if !s.shaped[g.Style] {
 			return 0, 0, false
 		}
 		// Compared as simulated, the simulation stopping on a clear miss.
-		newLazyEnc(g.Level, pc.Buf[:s.last], pc.Window, func(p int, t gzip.Token) bool {
+		newLazyEnc(g, pc.Buf[:s.last], pc.Window, func(p int, t gzip.Token) bool {
 			return miss(p, t) || tokens >= 2048 && misses*2 > tokens
 		})
 		return misses, tokens, !(bound >= 0 && misses > bound)
@@ -128,11 +156,11 @@ func replay(g *goTable, pc *core.Parsed, s *sample, bound int) (misses, tokens i
 	return misses, tokens, true
 }
 
-// lazyShaped says whether pc's blocks could be deflateLazy's, which hands
-// its writer lazyTokens at a time: a Huffman block of a multiple of them,
-// or none full. zlib's hold 16383, libdeflate's vary: this spares their
-// streams the simulation.
-func lazyShaped(pc *core.Parsed) bool {
+// pieceShaped says whether pc's blocks could be a whole-chunk encoder's,
+// which hands its writer piece tokens at a time: a Huffman block of a
+// multiple of them, or none full. zlib's hold 16383, libdeflate's vary:
+// this spares their streams the simulation.
+func pieceShaped(pc *core.Parsed, piece int) bool {
 	total := 0
 	for _, b := range pc.Blocks {
 		if b.Typ == 0 {
@@ -146,12 +174,12 @@ func lazyShaped(pc *core.Parsed) bool {
 				n++
 			}
 		}
-		if n > 0 && n%lazyTokens == 0 {
+		if n > 0 && n%piece == 0 {
 			return true
 		}
 		total += n
 	}
-	return total < lazyTokens
+	return total < piece
 }
 
 func (GoTableModel) NewCoder(m *core.ModelState) core.BlockCoder {
