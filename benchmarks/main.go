@@ -6,6 +6,7 @@
 //	go run . maxk      # side information and CPU against Detect's K cap
 //	go run . chunksize # side information against chunk size
 //	go run . large     # a GiB-scale stored-heavy gzip: time and peak RSS by workers
+//	go run . small     # archive members of 1-256 KiB: bytes and time per stream, with preflate
 //	go run . all
 //	go run . probe [-workers N -verify -sample N -maxk K -heap F -cpu F] FILE.gz
 //
@@ -39,6 +40,7 @@ var sections = []struct {
 	{"maxk", runMaxK},
 	{"chunksize", runChunkSize},
 	{"large", runLarge},
+	{"small", runSmall},
 }
 
 func main() {

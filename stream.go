@@ -18,6 +18,10 @@ type Options struct {
 	// Workers analyze or rebuild chunks in parallel; 0 means GOMAXPROCS.
 	// The output does not depend on it.
 	Workers int
+	// Pool runs the chunks, and Detect, of every call given it: at most
+	// its limit at once, however many calls, each call at most Workers of
+	// its own. nil means DefaultPool.
+	Pool *Pool
 	// ChunkSize: a chunk ends at the first block boundary at least this
 	// much plain text after its start; 0 means 1 MiB. The cuts depend only
 	// on the stream and ChunkSize.
@@ -120,6 +124,9 @@ func (o *Options) get() Options {
 	if v.Progress == nil {
 		v.Progress = new(Progress)
 	}
+	if v.Pool == nil {
+		v.Pool = defaultPool
+	}
 	return v
 }
 
@@ -191,7 +198,12 @@ func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 func analyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side io.Writer, o *Options) (*Result, error) {
 	opt := *o
 	pr := opt.Progress
-	ps, base, err := streamParams(r, size, &opt)
+	var ps []Params
+	var base float64
+	var err error
+	if !opt.Pool.do(ctx, func() { ps, base, err = streamParams(r, size, &opt) }) {
+		return nil, context.Cause(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -206,29 +218,26 @@ func analyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 	// work at the collector instead would let one slow chunk at the head
 	// stall every worker.
 	n := opt.Workers
-	jobs := make(chan *anaJob, n)
+	g := opt.Pool.group(n)
 	order := make(chan *anaJob, reorderChunks*n)
 	work := make(chan struct{}, 2*n)
 	reorder := make(chan struct{}, reorderChunks*n)
 	var wg sync.WaitGroup
-	for range n {
-		wg.Go(func() {
-			for j := range jobs {
-				if ctx.Err() == nil {
-					pr.busy.Add(1)
-					j.err = analyzeJob(ps, base, r, size, j, &opt)
-					pr.busy.Add(-1)
-				} else {
-					j.err = context.Cause(ctx)
-				}
-				j.pc.release()
-				j.pc = nil
-				<-work
-				pr.inFlight.Add(-1)
-				pr.waiting.Add(1)
-				close(j.done)
-			}
-		})
+	runJob := func(j *anaJob) {
+		defer wg.Done()
+		if ctx.Err() == nil {
+			pr.busy.Add(1)
+			j.err = analyzeJob(ps, base, r, size, j, &opt)
+			pr.busy.Add(-1)
+		} else {
+			j.err = context.Cause(ctx)
+		}
+		j.pc.release()
+		j.pc = nil
+		<-work
+		pr.inFlight.Add(-1)
+		pr.waiting.Add(1)
+		close(j.done)
 	}
 
 	res := &Result{Params: p, Share: base, FromPrior: opt.fromPrior}
@@ -283,10 +292,17 @@ func analyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 		}
 		pr.inFlight.Add(1)
 		order <- j
-		jobs <- j
+		wg.Add(1)
+		if !g.submit(ctx, func() { runJob(j) }) {
+			wg.Done()
+			j.err = context.Cause(ctx)
+			<-work
+			pr.inFlight.Add(-1)
+			close(j.done)
+			return false
+		}
 		return true
 	})
-	close(jobs)
 	close(order)
 	wg.Wait()
 	<-collected
@@ -541,7 +557,9 @@ func encodeAdapted(ps []Params, base float64, r io.ReaderAt, pc *parsed, start i
 // emit returns false to stop.
 func splitStream(ctx context.Context, r io.ReaderAt, size int64, o *Options, plain io.Writer, emit func(*anaJob) bool) error {
 	pr := o.Progress
-	pw := bufio.NewWriterSize(plain, 1<<20)
+	// Sized to the stream: a small one should not pay for a large one's.
+	est := int(min(int64(o.ChunkSize), 4*size+4096))
+	pw := bufio.NewWriterSize(plain, min(1<<20, est))
 	var read int64
 	var j *anaJob
 	stopped := errors.New("stopped")
@@ -557,7 +575,7 @@ func splitStream(ctx context.Context, r io.ReaderAt, size int64, o *Options, pla
 		pr.decodedPlain.Store(read)
 		pr.raise(&pr.decodedCompressed, b.EndBit>>3)
 		if j == nil {
-			j = &anaJob{start: b.StartBit, pc: newParsed(nil, o.ChunkSize), done: make(chan struct{})}
+			j = &anaJob{start: b.StartBit, pc: newParsed(nil, est), done: make(chan struct{})}
 		} else if b.StartBit != j.end {
 			return fmt.Errorf("rankflate: block at bit %d after one ending at %d", b.StartBit, j.end)
 		}
@@ -658,25 +676,22 @@ func rebuildChunks(ctx context.Context, x *Index, from, to int, window []byte, p
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	n := opt.Workers
-	jobs := make(chan *rebJob, n)
+	g := opt.Pool.group(n)
 	order := make(chan *rebJob, 2*n)
 	slots := make(chan struct{}, 2*n)
 	var wg sync.WaitGroup
-	for range n {
-		wg.Go(func() {
-			for j := range jobs {
-				if ctx.Err() != nil {
-					j.err = context.Cause(ctx)
-				} else {
-					pr.busy.Add(1)
-					j.err = rebuildJob(j, opt.Params)
-					pr.busy.Add(-1)
-				}
-				pr.inFlight.Add(-1)
-				pr.waiting.Add(1)
-				close(j.done)
-			}
-		})
+	runJob := func(j *rebJob) {
+		defer wg.Done()
+		if ctx.Err() != nil {
+			j.err = context.Cause(ctx)
+		} else {
+			pr.busy.Add(1)
+			j.err = rebuildJob(j, opt.Params)
+			pr.busy.Add(-1)
+		}
+		pr.inFlight.Add(-1)
+		pr.waiting.Add(1)
+		close(j.done)
 	}
 	collected := make(chan struct{})
 	go func() {
@@ -726,13 +741,19 @@ func rebuildChunks(ctx context.Context, x *Index, from, to int, window []byte, p
 			}
 			pr.inFlight.Add(1)
 			order <- j
-			jobs <- j
+			wg.Add(1)
+			if !g.submit(ctx, func() { runJob(j) }) {
+				wg.Done()
+				j.err = context.Cause(ctx)
+				pr.inFlight.Add(-1)
+				close(j.done)
+				return nil
+			}
 			next := append(bytes.Clone(win), j.plain...)
 			win = next[len(next)-min(len(next), windowSize):]
 		}
 		return nil
 	}()
-	close(jobs)
 	close(order)
 	wg.Wait()
 	<-collected

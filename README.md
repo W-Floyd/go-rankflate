@@ -38,6 +38,14 @@ err = rankflate.RebuildChunks(ctx, &x, from, to, window, plainR, sideR, w, nil)
   whatever the stream's size. One deflate block larger than `ChunkSize`
   makes its chunk as large; `MaxChunk` fails such a stream with
   `ErrChunkTooLarge`.
+- **Concurrency.** Chunks, and Detect, run on a `Pool` (`Options.Pool`,
+  default `DefaultPool()`, GOMAXPROCS wide) shared by every call given it:
+  at most its limit run at once and its limit more wait queued, each call
+  at most its `Workers`; goroutines start only while work waits. Calls in
+  parallel then hold at most 2×limit chunks in work plus the one each is
+  reading, so their memory is bounded by the pool and the number of calls,
+  not calls×`Workers`. rapidgzip's own pool (`gzip.SetWorkerLimit`) bounds
+  decoding.
 - **Speed against size.** Exactness needs the encoder's search replayed in
   full: for gzip -6 to -9 that search is most of the CPU. `MaxK` caps it:
   `MaxK: 32` gives side information of about 3-4% of the stream instead of
@@ -109,6 +117,16 @@ the zlib family's search, a near one races it on the sample.
   the newer encoder's scan, thrown out of phase by the lost history, can
   stay so for several pieces (about 1 KiB each) until a chance
   resynchronization.
+- **libdeflate** (ID 2) replays libdeflate's (v1.27) parse, `Params.Table`
+  being the level, 1 to 9: level 1's hash table of two-entry buckets, the
+  other levels' hash chains with their greedy, lazy or two-step lazy rule
+  and the minimum length libdeflate adapts to the block's literals; and its
+  own Huffman code construction for the dynamic headers. A block whose
+  tokens are the replay's costs one bit, plus its token count above level 1
+  (level 1's block ends are predicted). Every position is inserted, so a
+  chunk's start rebuilt from the window is exact, but for level 1's slide
+  of its table, whose phase a chunk does not know. Levels 10 to 12 parse
+  near-optimally and stay with the zlib family.
 
 ### Why Verify
 
@@ -131,5 +149,6 @@ sections: `go` (package benchmarks), `corpus` (side information and speed
 per stream against the preflate-rs checkout beside this repository,
 recording its commit), `scaling` (1-16 workers, with and without Verify),
 `chunksize` (side information against chunk size), `large` (a GiB-scale
-stored-heavy gzip: time and peak RSS by workers). `scripts/corpus.sh` builds
+stored-heavy gzip: time and peak RSS by workers), `small` (archive members
+of 1-256 KiB: bytes and time per stream against preflate-rs). `scripts/corpus.sh` builds
 the corpus.
