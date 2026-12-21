@@ -1,8 +1,11 @@
-// Package goflate is compress/flate's fast encoders (levels 1-6, go1.27.4,
-// from klauspost/compress), vendored to replay them: the standard library
-// does not export them. The files but this one are compress/flate's, less
-// what only its Writer uses.
+// Package goflate is compress/flate's encoders, levels 1-9, vendored to
+// replay them: the standard library does not export them. The generated
+// files are compress/flate's as written (go generate; gen says how and
+// version.go from which toolchain); api.go and compressor.go are this
+// package's own.
 package goflate
+
+//go:generate go run ./gen
 
 // shortBlock: an input block shorter than this gets no tokens, only a
 // count (every level's minNonLiteralBlockSize).
