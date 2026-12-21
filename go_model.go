@@ -16,18 +16,15 @@ const modelGoTable = 1
 func (goTableModel) ID() int      { return modelGoTable }
 func (goTableModel) Name() string { return "go-table" }
 
-func (goTableModel) params(table int) Params {
-	if table < 0 || table >= len(goTables) {
-		return Params{}
-	}
-	return Params{Model: modelGoTable, Table: table}
+func (goTableModel) Valid(p Params) bool {
+	return p.Table >= 0 && p.Table < len(goTables) && p == Params{Model: modelGoTable, Table: p.Table}
 }
 
 // recognizePieces bounds the replay: enough to tell, without Detect's
 // halving over the zlib family.
 const recognizePieces = 3
 
-func (goTableModel) recognize(pc *parsed, bound int) (Params, int, int, bool) {
+func (goTableModel) Recognize(pc *parsed, bound int) (Params, int, int, bool) {
 	var best Params
 	bestMiss, bestTok := 0, 0
 	found := false
@@ -103,7 +100,7 @@ func warm(e *goEnc, buf []byte, window int) {
 	}
 }
 
-func (goTableModel) newCoder(m *model) blockCoder {
+func (goTableModel) NewCoder(m *model) blockCoder {
 	g := &goTables[m.p.Table]
 	c := &goCoder{m: m, g: g, enc: newGoEnc(g)}
 	initProbs(&c.cFull, &c.cMore[0], &c.cMore[1])

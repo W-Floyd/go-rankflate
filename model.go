@@ -100,8 +100,10 @@ type model struct {
 	// tp, if set, predicts the tokens in place of the search over the
 	// chains, which then serve only to code the distances it misses.
 	tp tokenPredictor
-	// slow selects zlib-ng's longest_match_slow for the search.
-	slow bool
+	// searchFn, if set, replaces the chains' search (zlib's
+	// longest_match): the longest match at i longer than from among k
+	// entries, stopping at nice bytes, or 0.
+	searchFn func(f *finder, i, k, nice, from int) (length, dist int)
 	// exact codes a block that is the predictor's tokens in one bit.
 	exact     bool
 	cExact    [2]prob
@@ -123,14 +125,7 @@ type tokenPredictor interface {
 }
 
 func newModel(p Params, c *coder, buf []byte, window int) *model {
-	pp := p
-	switch p.Model {
-	case 0:
-	case modelZlibExact:
-		pp.Model = 0
-	default:
-		pp = fallbackParams
-	}
+	pp := predictorParams(p)
 	m := &model{p: p, pp: pp, c: c, f: newFinder(buf, pp.maxDist(), pp.Hash == 1), pos: window, cachePos: -1, prevCount: -1, prevStored: -1}
 	initProbs(&m.cExact[0], &m.cExact[1])
 	initProbs(&m.cHdrPred, &m.cFinal, &m.cPadZero, &m.cStoredEq, &m.cCountEq, &m.cLong258, &m.cTrailZero, &m.cEsc[0], &m.cEsc[1])
@@ -149,7 +144,7 @@ func newModel(p Params, c *coder, buf []byte, window int) *model {
 	m.gHop[0], m.gHop[1] = newGamma(), newGamma()
 	m.gExact = newGamma()
 	if p.Model != 0 {
-		m.mc = modelByID(p.Model).newCoder(m)
+		m.mc = modelByID(p.Model).NewCoder(m)
 	}
 	return m
 }

@@ -5,8 +5,8 @@ package rankflate
 func (m *model) search(i, k, from int) (int, int, bool) {
 	var l, d int
 	ex := false
-	if m.slow {
-		l, d = m.f.bestSlow(i, k, m.pp.NiceLength, from)
+	if m.searchFn != nil {
+		l, d = m.searchFn(m.f, i, k, m.pp.NiceLength, from)
 	} else {
 		l, d, ex = m.f.best(i, k, m.pp.NiceLength, from)
 	}

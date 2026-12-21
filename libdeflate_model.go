@@ -16,11 +16,8 @@ const modelLibdeflate = 2
 func (libdeflateModel) ID() int      { return modelLibdeflate }
 func (libdeflateModel) Name() string { return "libdeflate" }
 
-func (libdeflateModel) params(level int) Params {
-	if level < 1 || level > 9 {
-		return Params{}
-	}
-	return Params{Model: modelLibdeflate, Table: level}
+func (libdeflateModel) Valid(p Params) bool {
+	return p.Table >= 1 && p.Table <= 9 && p == Params{Model: modelLibdeflate, Table: p.Table}
 }
 
 // An ldParser is a libdeflate level's match finder and parse, its state
@@ -44,7 +41,7 @@ func newLDParser(level int, buf []byte, start int) ldParser {
 	return newLDHC(level, buf, start)
 }
 
-func (libdeflateModel) newCoder(m *model) blockCoder {
+func (libdeflateModel) NewCoder(m *model) blockCoder {
 	c := &ldCoder{m: m, level: m.p.Table, tp: newLDParser(m.p.Table, m.f.buf, m.pos), hb: new(ldHeaderBuilder), gCount: newGamma()}
 	c.at = m.pos
 	m.tp, m.hdr = c.tp, c.hb.header
@@ -242,7 +239,7 @@ var ldTieOrder = []int{6, 9, 1, 5, 7, 8, 4, 3, 2}
 
 // recognize replays each level over the start of pc, then the best on
 // more of it.
-func (libdeflateModel) recognize(pc *parsed, bound int) (Params, int, int, bool) {
+func (libdeflateModel) Recognize(pc *parsed, bound int) (Params, int, int, bool) {
 	levels := ldTieOrder
 	bestMiss, bestTok := -1, 0
 	for _, budget := range []int{recognizeMatches / 16, recognizeMatches} {

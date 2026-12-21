@@ -95,14 +95,21 @@ func halve(pc *parsed, maxK, n, sample int) ([]Params, error) {
 	return settle(pc, ps, maxK, n, sample, mp, mok), nil
 }
 
-// settle finishes a ranking of the zlib family, ps: a variant of its best
-// with its own search races it, K is capped at maxK, a registered model
-// that fit, mp, races the best, and the zlib family's code its blocks
-// exactly (model 4).
+// settle finishes a ranking of the zlib family, ps: models' rivals race its
+// best, K is capped at maxK, a registered model that fit, mp, races the
+// best, and Upgraders replace what they can.
 func settle(pc *parsed, ps []Params, maxK, n, sample int, mp Params, mok bool) []Params {
-	// A variant of the fit with its own search, which MaxK cannot cap; it
-	// must win clearly, the sample being short for so deep a search.
-	if vp, ok := zlibNGSlowFor(ps[0]); ok && maxK >= ps[0].K {
+	// Rivals of the fit must win clearly: the sample is short for their
+	// own, often deeper, search.
+	for _, m := range models {
+		r, ok := m.(Rival)
+		if !ok {
+			continue
+		}
+		vp, ok := r.Rival(ps[0], maxK)
+		if !ok {
+			continue
+		}
 		view := pc.prefix(sample / 4)
 		a, errA := encode(vp, view, nil, true, false)
 		b, errB := encode(ps[0], view, nil, true, false)
@@ -124,7 +131,13 @@ func settle(pc *parsed, ps []Params, maxK, n, sample int, mp Params, mok bool) [
 		}
 	}
 	for i := range ps {
-		ps[i] = exactOf(ps[i])
+		for _, m := range models {
+			if u, ok := m.(Upgrader); ok {
+				if q, ok := u.Upgrade(ps[i]); ok {
+					ps[i] = q
+				}
+			}
+		}
 	}
 	return ps
 }

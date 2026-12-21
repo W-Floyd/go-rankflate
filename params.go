@@ -34,9 +34,8 @@ type Params struct {
 	// EarlyExit: 1 for zlib-ng's search below level 5, which stops at the
 	// first candidate passing its prefilter that is not longer.
 	EarlyExit int
-	// Model selects the predictor family: 0 is the zlib family above, the
-	// fields of which the other models ignore but 4, the zlib family
-	// coding a block that is its prediction in one bit; see Model.
+	// Model selects the predictor family: 0 is the zlib family above;
+	// other models may use those fields too (see Model).
 	Model int
 	// Table selects a model's variant (the go-table model's encoder).
 	Table int
@@ -50,16 +49,16 @@ func (p Params) maxDist() int {
 }
 
 func (p Params) valid() bool {
-	if p.Model == modelZlibExact {
-		q := p
-		q.Model = 0
-		return q.valid()
-	}
 	if p.Model != 0 {
 		m := modelByID(p.Model)
-		return m != nil && p == m.params(p.Table) && m.params(p.Table) != Params{}
+		return m != nil && m.Valid(p)
 	}
-	return p.Table == 0 && p.K >= 1 && p.K <= 1<<16 && p.MaxLazy >= 0 && p.MaxLazy <= maxMatch+1 &&
+	return p.Table == 0 && p.validZlib()
+}
+
+// validZlib says whether the zlib family's fields are valid parameters.
+func (p Params) validZlib() bool {
+	return p.K >= 1 && p.K <= 1<<16 && p.MaxLazy >= 0 && p.MaxLazy <= maxMatch+1 &&
 		p.GoodLength >= 0 && p.GoodLength <= maxMatch+1 && p.NiceLength >= minMatch && p.NiceLength <= maxMatch &&
 		p.MaxInsert >= 0 && p.MaxInsert <= maxMatch && p.TooFar >= 0 && p.TooFar <= windowSize &&
 		p.MaxDist >= 0 && p.MaxDist <= windowSize && (p.MaxDist == 0 || p.MaxDist >= minMatch) && p.Hash >= 0 && p.Hash <= 1 &&
@@ -67,14 +66,30 @@ func (p Params) valid() bool {
 }
 
 func (p Params) String() string {
-	if p.Model != 0 && p.Model != modelZlibExact {
-		return fmt.Sprintf("model=%s table=%d", modelName(p.Model), p.Table)
+	if p.Model == 0 {
+		return p.zlibString()
 	}
-	exact := ""
-	if p.Model == modelZlibExact {
-		exact = " exact"
+	if d, ok := modelByID(p.Model).(Describer); ok {
+		return d.Describe(p)
 	}
-	return fmt.Sprintf("K=%d lazy=%d good=%d nice=%d ins=%d far=%d dist=%d hash=%d min=%d early=%d", p.K, p.MaxLazy, p.GoodLength, p.NiceLength, p.MaxInsert, p.TooFar, p.MaxDist, p.Hash, p.MinLength, p.EarlyExit) + exact
+	return fmt.Sprintf("model=%s table=%d", modelName(p.Model), p.Table)
+}
+
+// zlibString formats the zlib family's fields.
+func (p Params) zlibString() string {
+	return fmt.Sprintf("K=%d lazy=%d good=%d nice=%d ins=%d far=%d dist=%d hash=%d min=%d early=%d", p.K, p.MaxLazy, p.GoodLength, p.NiceLength, p.MaxInsert, p.TooFar, p.MaxDist, p.Hash, p.MinLength, p.EarlyExit)
+}
+
+// zlibFields are the zlib family's fields in header order.
+func (p Params) zlibFields() []int {
+	return []int{p.K, p.MaxLazy, p.GoodLength, p.NiceLength, p.MaxInsert, p.TooFar, p.MaxDist, p.Hash, p.MinLength, p.EarlyExit}
+}
+
+// withZlibFields is p with the zlib family's fields set from v, in header
+// order.
+func (p Params) withZlibFields(v []int) Params {
+	p.K, p.MaxLazy, p.GoodLength, p.NiceLength, p.MaxInsert, p.TooFar, p.MaxDist, p.Hash, p.MinLength, p.EarlyExit = v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9]
+	return p
 }
 
 // zlibConfig is zlib's configuration table: good_length, max_lazy,

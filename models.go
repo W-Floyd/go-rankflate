@@ -3,22 +3,59 @@ package rankflate
 // A Model is a family of predictors: how an encoder's tokens are guessed
 // from the plain text. Model 0, the zlib family, is the coder's own
 // (Params' other fields); a registered model brings its own block coder.
-// IDs are frozen: they are written in each chunk's header.
+// IDs are frozen: they are written in each chunk's header. A model may
+// also implement Recognizer, ParamCodec, Describer, Rival, Upgrader and
+// PredictorParamser.
 type Model interface {
 	ID() int
 	Name() string
-	// params returns the Params selecting variant table, or the zero Params
-	// if there is none.
-	params(table int) Params
-	// recognize replays the start of pc as each variant would have encoded
-	// it and scores the best one by the tokens it mispredicts. It stops a
-	// variant once it mispredicts more than bound tokens (a negative bound
-	// is none). clean means no token missed over enough of them to be
-	// sure.
-	recognize(pc *parsed, bound int) (p Params, misses, tokens int, clean bool)
-	// newCoder returns the block coder of a chunk whose plain text, after
+	// Valid says whether p, whose Model is ID, is a set of the model's
+	// parameters.
+	Valid(p Params) bool
+	// NewCoder returns the block coder of a chunk whose plain text, after
 	// window bytes of the window, is in m's buffer.
-	newCoder(m *model) blockCoder
+	NewCoder(m *model) blockCoder
+}
+
+// A Recognizer replays the start of pc as each of its variants would have
+// encoded it and scores the best one by the tokens it mispredicts. It
+// stops a variant once it mispredicts more than bound tokens (a negative
+// bound is none). clean means no token missed over enough of them to be
+// sure.
+type Recognizer interface {
+	Recognize(pc *parsed, bound int) (p Params, misses, tokens int, clean bool)
+}
+
+// A ParamCodec writes, in a chunk's header after the model and its Table,
+// the rest of its parameters, and reads them back.
+type ParamCodec interface {
+	AppendParams(dst []byte, p Params) []byte
+	ParseParams(p Params, next func() (int, bool)) (Params, bool)
+}
+
+// A Describer formats its parameters for Params.String.
+type Describer interface {
+	Describe(p Params) string
+}
+
+// A Rival offers, for the zlib family's fit, parameters of its own that
+// Detect races against the fit on the sample, taking them only on a clear
+// win. maxK is Detect's cap on K.
+type Rival interface {
+	Rival(fit Params, maxK int) (Params, bool)
+}
+
+// An Upgrader replaces parameters Detect settled on with its own, coding
+// the same predictions in less.
+type Upgrader interface {
+	Upgrade(p Params) (Params, bool)
+}
+
+// A PredictorParamser gives the zlib-family parameters the chains are
+// built and searched with: the model's own predictor, or what it falls
+// back on (fallbackParams by default).
+type PredictorParamser interface {
+	PredictorParams(p Params) Params
 }
 
 // A blockCoder codes the blocks of Huffman type (fixed or dynamic) of a
@@ -58,7 +95,11 @@ func modelName(id int) string {
 func raceModels(pc *parsed) (best Params, ok, clean bool) {
 	bound := -1
 	for _, m := range models {
-		p, misses, tokens, c := m.recognize(pc, bound)
+		r, isR := m.(Recognizer)
+		if !isR {
+			continue
+		}
+		p, misses, tokens, c := r.Recognize(pc, bound)
 		if tokens == 0 || misses*2 > tokens {
 			continue
 		}
@@ -75,3 +116,14 @@ func raceModels(pc *parsed) (best Params, ok, clean bool) {
 // fallbackParams are the zlib-family predictor a model's block coder codes
 // the tokens it did not predict with, cheaper than raw distances.
 var fallbackParams = Params{K: 16, NiceLength: 64, MaxDist: zlibMaxDist}
+
+// predictorParams are the parameters model p's chains are built with.
+func predictorParams(p Params) Params {
+	if p.Model == 0 {
+		return p
+	}
+	if pp, ok := modelByID(p.Model).(PredictorParamser); ok {
+		return pp.PredictorParams(p)
+	}
+	return fallbackParams
+}

@@ -19,8 +19,8 @@ var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 //
 //	byte    Version
 //	uvarint K, MaxLazy, GoodLength, NiceLength, MaxInsert, TooFar, MaxDist, Hash,
-//	        MinLength, EarlyExit; or, for another model, 0, Model, Table, and
-//	        for model 4 those ten after
+//	        MinLength, EarlyExit; or, for another model, 0, Model, Table and
+//	        what its ParamCodec writes (model 4: those ten)
 //	byte    lead bits: the chunk's first bit's offset in its byte
 //	byte    those bits, which the chunk before wrote: the chunk completes the
 //	        byte and owns it
@@ -42,14 +42,16 @@ type header struct {
 func appendHeader(dst []byte, h header) []byte {
 	p := h.p
 	dst = append(dst, Version)
-	if p.Model != 0 {
+	if p.Model == 0 {
+		for _, v := range p.zlibFields() {
+			dst = binary.AppendUvarint(dst, uint64(v))
+		}
+	} else {
 		dst = append(dst, 0)
 		dst = binary.AppendUvarint(dst, uint64(p.Model))
 		dst = binary.AppendUvarint(dst, uint64(p.Table))
-	}
-	if p.Model == 0 || p.Model == modelZlibExact {
-		for _, v := range []int{p.K, p.MaxLazy, p.GoodLength, p.NiceLength, p.MaxInsert, p.TooFar, p.MaxDist, p.Hash, p.MinLength, p.EarlyExit} {
-			dst = binary.AppendUvarint(dst, uint64(v))
+		if c, ok := modelByID(p.Model).(ParamCodec); ok {
+			dst = c.AppendParams(dst, p)
 		}
 	}
 	dst = append(dst, h.leadBits, h.lead)
@@ -73,12 +75,11 @@ func parseHeader(side []byte) (h header, rest []byte, err error) {
 		side = side[n:]
 		return int(v), true
 	}
-	vals := make([]int, 10)
-	ok := true
-	if vals[0], ok = next(); !ok {
+	k, ok := next()
+	if !ok {
 		return h, nil, errSide
 	}
-	if vals[0] == 0 {
+	if k == 0 {
 		// K is never 0 in the zlib family: 0 escapes to a model and its variant.
 		var m, t int
 		if m, ok = next(); ok {
@@ -88,20 +89,22 @@ func parseHeader(side []byte) (h header, rest []byte, err error) {
 			return h, nil, errSide
 		}
 		h.p = Params{Model: m, Table: t}
-		if m == modelZlibExact {
-			if vals[0], ok = next(); !ok {
+		if c, isCodec := modelByID(m).(ParamCodec); isCodec {
+			if h.p, ok = c.ParseParams(h.p, next); !ok {
 				return h, nil, errSide
 			}
 		}
-	}
-	if h.p.Model == 0 || h.p.Model == modelZlibExact {
-		for i := 1; i < len(vals) && ok; i++ {
-			vals[i], ok = next()
+	} else {
+		vals := []int{k}
+		for len(vals) < 10 && ok {
+			var v int
+			v, ok = next()
+			vals = append(vals, v)
 		}
 		if !ok {
 			return h, nil, errSide
 		}
-		h.p = Params{K: vals[0], MaxLazy: vals[1], GoodLength: vals[2], NiceLength: vals[3], MaxInsert: vals[4], TooFar: vals[5], MaxDist: vals[6], Hash: vals[7], MinLength: vals[8], EarlyExit: vals[9], Model: h.p.Model, Table: h.p.Table}
+		h.p = Params{}.withZlibFields(vals)
 	}
 	if len(side) < 10 || side[0] > 7 || side[1]>>side[0] != 0 {
 		return h, nil, errSide
