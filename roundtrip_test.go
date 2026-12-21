@@ -262,7 +262,7 @@ func TestRoundTrip(t *testing.T) {
 			}
 			// Every block a chunk of its own.
 			roundTrip(t, p, comp, s.want, starts)
-			for _, q := range []Params{{K: 1, NiceLength: 3}, {K: 7, MaxLazy: 259, GoodLength: 0, NiceLength: 258, MaxInsert: 3, TooFar: 1, MaxDist: 100}, {Model: modelGoTable}, {Model: modelGoTable, Table: 1}, {Model: modelLibdeflate, Table: 1}, {Model: modelLibdeflate, Table: 6}, {Model: modelLibdeflate, Table: 9}, {Model: modelZlibNGSlow, Table: 9}} {
+			for _, q := range []Params{{K: 1, NiceLength: 3}, {K: 7, MaxLazy: 259, GoodLength: 0, NiceLength: 258, MaxInsert: 3, TooFar: 1, MaxDist: 100}, {Model: modelGoTable}, {Model: modelGoTable, Table: 1}, {Model: modelLibdeflate, Table: 1}, {Model: modelLibdeflate, Table: 6}, {Model: modelLibdeflate, Table: 9}, {Model: modelZlibNGSlow, Table: 9}, {Model: modelZlibExact, K: 1, NiceLength: 3}, {Model: modelZlibExact, K: 7, MaxLazy: 259, NiceLength: 258, MaxInsert: 3, TooFar: 1, MaxDist: 100, Hash: 1}} {
 				roundTrip(t, q, comp, s.want, randomCuts(r, starts, 3))
 			}
 		})

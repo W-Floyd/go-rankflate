@@ -19,7 +19,8 @@ var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 //
 //	byte    Version
 //	uvarint K, MaxLazy, GoodLength, NiceLength, MaxInsert, TooFar, MaxDist, Hash,
-//	        MinLength, EarlyExit; or, for another model, 0, Model, Table
+//	        MinLength, EarlyExit; or, for another model, 0, Model, Table, and
+//	        for model 4 those ten after
 //	byte    lead bits: the chunk's first bit's offset in its byte
 //	byte    those bits, which the chunk before wrote: the chunk completes the
 //	        byte and owns it
@@ -45,7 +46,8 @@ func appendHeader(dst []byte, h header) []byte {
 		dst = append(dst, 0)
 		dst = binary.AppendUvarint(dst, uint64(p.Model))
 		dst = binary.AppendUvarint(dst, uint64(p.Table))
-	} else {
+	}
+	if p.Model == 0 || p.Model == modelZlibExact {
 		for _, v := range []int{p.K, p.MaxLazy, p.GoodLength, p.NiceLength, p.MaxInsert, p.TooFar, p.MaxDist, p.Hash, p.MinLength, p.EarlyExit} {
 			dst = binary.AppendUvarint(dst, uint64(v))
 		}
@@ -86,14 +88,20 @@ func parseHeader(side []byte) (h header, rest []byte, err error) {
 			return h, nil, errSide
 		}
 		h.p = Params{Model: m, Table: t}
-	} else {
+		if m == modelZlibExact {
+			if vals[0], ok = next(); !ok {
+				return h, nil, errSide
+			}
+		}
+	}
+	if h.p.Model == 0 || h.p.Model == modelZlibExact {
 		for i := 1; i < len(vals) && ok; i++ {
 			vals[i], ok = next()
 		}
 		if !ok {
 			return h, nil, errSide
 		}
-		h.p = Params{K: vals[0], MaxLazy: vals[1], GoodLength: vals[2], NiceLength: vals[3], MaxInsert: vals[4], TooFar: vals[5], MaxDist: vals[6], Hash: vals[7], MinLength: vals[8], EarlyExit: vals[9]}
+		h.p = Params{K: vals[0], MaxLazy: vals[1], GoodLength: vals[2], NiceLength: vals[3], MaxInsert: vals[4], TooFar: vals[5], MaxDist: vals[6], Hash: vals[7], MinLength: vals[8], EarlyExit: vals[9], Model: h.p.Model, Table: h.p.Table}
 	}
 	if len(side) < 10 || side[0] > 7 || side[1]>>side[0] != 0 {
 		return h, nil, errSide

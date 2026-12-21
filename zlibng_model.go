@@ -3,7 +3,7 @@ package rankflate
 // zlibNGSlowModel is zlib-ng's deflate_slow above a max_chain of 1024
 // (its level 9, deflate.c and match_tpl.h, v2.3): zlib's lazy evaluation
 // and hash, without TOO_FAR, over longest_match_slow. Params.Table is the
-// level.
+// level. A block that is the replay's costs one bit.
 type zlibNGSlowModel struct{}
 
 // modelZlibNGSlow is zlibNGSlowModel's ID.
@@ -35,14 +35,9 @@ func (zlibNGSlowModel) recognize(*parsed, int) (Params, int, int, bool) {
 
 func (zlibNGSlowModel) newCoder(m *model) blockCoder {
 	m.pp = zlibNGSlowParams(m.p.Table)
-	m.slow = true
-	return zngCoder{m}
+	m.slow, m.exact, m.f.skipZero = true, true, true
+	return zlibCoder{m}
 }
-
-type zngCoder struct{ m *model }
-
-func (c zngCoder) codeBlock(b *blk) error { return c.m.codeHuffman(b) }
-func (zngCoder) stored(int, int)          {}
 
 // zlibNGSlowFor is the zlib-ng model to race against the zlib family's
 // fit p, if one applies.

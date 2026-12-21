@@ -35,7 +35,8 @@ type Params struct {
 	// first candidate passing its prefilter that is not longer.
 	EarlyExit int
 	// Model selects the predictor family: 0 is the zlib family above, the
-	// fields of which the other models ignore; see Model.
+	// fields of which the other models ignore but 4, the zlib family
+	// coding a block that is its prediction in one bit; see Model.
 	Model int
 	// Table selects a model's variant (the go-table model's encoder).
 	Table int
@@ -49,6 +50,11 @@ func (p Params) maxDist() int {
 }
 
 func (p Params) valid() bool {
+	if p.Model == modelZlibExact {
+		q := p
+		q.Model = 0
+		return q.valid()
+	}
 	if p.Model != 0 {
 		m := modelByID(p.Model)
 		return m != nil && p == m.params(p.Table) && m.params(p.Table) != Params{}
@@ -61,10 +67,14 @@ func (p Params) valid() bool {
 }
 
 func (p Params) String() string {
-	if p.Model != 0 {
+	if p.Model != 0 && p.Model != modelZlibExact {
 		return fmt.Sprintf("model=%s table=%d", modelName(p.Model), p.Table)
 	}
-	return fmt.Sprintf("K=%d lazy=%d good=%d nice=%d ins=%d far=%d dist=%d hash=%d min=%d early=%d", p.K, p.MaxLazy, p.GoodLength, p.NiceLength, p.MaxInsert, p.TooFar, p.MaxDist, p.Hash, p.MinLength, p.EarlyExit)
+	exact := ""
+	if p.Model == modelZlibExact {
+		exact = " exact"
+	}
+	return fmt.Sprintf("K=%d lazy=%d good=%d nice=%d ins=%d far=%d dist=%d hash=%d min=%d early=%d", p.K, p.MaxLazy, p.GoodLength, p.NiceLength, p.MaxInsert, p.TooFar, p.MaxDist, p.Hash, p.MinLength, p.EarlyExit) + exact
 }
 
 // zlibConfig is zlib's configuration table: good_length, max_lazy,

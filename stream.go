@@ -501,11 +501,14 @@ func (s *srcAt) ReadAt(p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-// adaptRefit: a chunk whose side information passes this share of its
-// bytes, and adaptOver times the stream sample's share, is fitted afresh.
+// adaptRefit: a chunk whose side information, less adaptFixed, passes
+// this share of its bytes, and adaptOver times the stream sample's share,
+// is fitted afresh. adaptFixed is what a chunk costs whatever its contents
+// (header, coder flush), which the sample's share leaves out.
 const (
 	adaptRefit = 0.01
 	adaptOver  = 4
+	adaptFixed = 32
 )
 
 // encodeAdapted encodes a chunk as Options.Adapt says: see there. base is
@@ -537,7 +540,7 @@ func encodeAdapted(ps []Params, base float64, r io.ReaderAt, pc *parsed, start i
 		return nil, false, err
 	}
 	owned := float64(max(1, pc.ownedEnd()-start>>3))
-	if o.Adapt < 0 || float64(len(side)) <= max(adaptRefit, adaptOver*base)*owned {
+	if o.Adapt < 0 || float64(len(side)-adaptFixed) <= max(adaptRefit, adaptOver*base)*owned {
 		return side, p != ps[0], nil
 	}
 	fresh, err := halve(pc.prefix(sample), o.MaxK, 1, sample)

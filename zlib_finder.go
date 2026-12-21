@@ -32,6 +32,21 @@ type finder struct {
 	ng      bool // zlib-ng's hash
 	hashLen int  // bytes hashed
 	early   bool // zlib-ng's early exit
+	// logging records writes in undo, for a dry run.
+	logging bool
+	undo    []finderUndo
+	// skipZero: buf[0] is never a candidate, as zlib's window index 0
+	// (its "no entry"), the stream's first byte, is not. Model 0 predates
+	// it.
+	skipZero bool
+}
+
+// lo is the farthest candidate at i, exclusive.
+func (f *finder) lo(i int) int {
+	if f.skipZero {
+		return max(i-f.maxDist, 0)
+	}
+	return i - f.maxDist
 }
 
 // finderPools reuse the tables, one pool per hash; prev needs no clearing,
@@ -47,7 +62,7 @@ func newFinder(buf []byte, maxDist int, ng bool) *finder {
 		}
 		f = &finder{head: make([]int32, 1<<bits), prev: make([]uint16, windowSize)}
 	}
-	f.buf, f.maxDist, f.ng, f.hashLen, f.early = buf, maxDist, ng, 3, false
+	f.buf, f.maxDist, f.ng, f.hashLen, f.early, f.skipZero = buf, maxDist, ng, 3, false, false
 	if ng {
 		f.hashLen = 4
 	}
@@ -87,8 +102,36 @@ func (f *finder) link(i int, h uint32) {
 	if d > windowSize {
 		d = 0
 	}
+	if f.logging {
+		f.undo = append(f.undo, finderUndo{h, f.head[h], f.prev[i&wmask]})
+	}
 	f.prev[i&wmask] = uint16(d)
 	f.head[h] = int32(i)
+}
+
+// finderUndo is a link's previous values: head[h], and the ring slot of
+// the position head held, which the link overwrote.
+type finderUndo struct {
+	h    uint32
+	head int32
+	prev uint16
+}
+
+// mark starts logging the tables' writes; done stops, undoing them unless
+// keep.
+func (f *finder) mark() { f.logging, f.undo = true, f.undo[:0] }
+
+func (f *finder) done(keep bool) {
+	f.logging = false
+	if keep {
+		return
+	}
+	for k := len(f.undo) - 1; k >= 0; k-- {
+		u := f.undo[k]
+		i := int(f.head[u.h]) // the position this link inserted
+		f.prev[i&wmask] = u.prev
+		f.head[u.h] = u.head
+	}
 }
 
 // insertRun inserts positions a to b-1, rolling zlib's hash along.
@@ -159,7 +202,10 @@ func (f *finder) best(i, k, nice, from int) (length, dist int, exhausted bool) {
 	if c < 0 || i-c > f.maxDist {
 		return 0, 0, c < 0 || i-c > windowSize
 	}
-	lo := i - f.maxDist // exclusive
+	if f.skipZero && c == 0 {
+		return 0, 0, false
+	}
+	lo := f.lo(i)
 	bestLen := minMatch - 1
 	if from > bestLen {
 		bestLen = from
@@ -226,7 +272,7 @@ func walkBest(buf []byte, prev []uint16, i, c, lo, k, bestLen, max, nice int) (i
 func (f *finder) bestEarly(i, k, nice, bestLen, c int) (int, int, bool) {
 	buf := f.buf
 	max := f.maxLen(i)
-	lo := i - f.maxDist
+	lo := f.lo(i)
 	dist := 0
 	for {
 		w := 2
@@ -348,7 +394,7 @@ func (f *finder) bestSlow(i, k, nice, from int) (int, int) {
 		return i
 	}
 	c := int(f.head[hi])
-	limitBase := max(i-f.maxDist, -1)
+	limitBase := max(f.lo(i), -1)
 	if c < 0 || c <= limitBase {
 		return 0, 0
 	}

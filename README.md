@@ -99,7 +99,13 @@ The predictor is fed only plain text, identically in analysis and rebuild
 
 ### Models
 
-The above is model 0, the zlib family. `Params.Model` selects another
+The above is model 0, the zlib family. Detect gives zlib-family streams
+**zlib-exact** (ID 4) instead: the same predictor and parameters, but a
+block's token count is followed by one bit when every token is the
+prediction, else by how many of its first tokens are, the rest coded as
+above. Model 0 pays a fraction of a bit per token; a block of a zlib,
+gzip, pigz or zlib-ng stream mostly costs one bit. It also never predicts
+a match at the stream's first byte, which zlib's window cannot hold. `Params.Model` selects another
 predictor family, registered in models.go (`Model`: an ID frozen in each
 chunk's header, a recognizer, a block coder). `Detect` first replays the
 start of the stream through each recognizer: a clean hit is taken without
@@ -117,6 +123,11 @@ the zlib family's search, a near one races it on the sample.
   the newer encoder's scan, thrown out of phase by the lost history, can
   stay so for several pieces (about 1 KiB each) until a chance
   resynchronization.
+- **zlib-ng-slow** (ID 3) is zlib-ng's level 9: zlib's lazy rule and
+  hash without `TOO_FAR`, over zlib-ng's `longest_match_slow`, which walks
+  the chain of the match's position with the farthest head. Detect races
+  it when the zlib family fits level 9. Its blocks are coded as
+  zlib-exact's.
 - **libdeflate** (ID 2) replays libdeflate's (v1.27) parse, `Params.Table`
   being the level, 1 to 9: level 1's hash table of two-entry buckets, the
   other levels' hash chains with their greedy, lazy or two-step lazy rule

@@ -102,6 +102,12 @@ type model struct {
 	tp tokenPredictor
 	// slow selects zlib-ng's longest_match_slow for the search.
 	slow bool
+	// exact codes a block that is the predictor's tokens in one bit.
+	exact     bool
+	cExact    [2]prob
+	gExact    *gamma
+	prevExact int
+	saved     exactState
 	// hdr, if set, predicts a dynamic block's header in place of zlib's.
 	hdr func(dst []byte, final bool, toks []gzip.Token) ([]byte, int)
 }
@@ -118,10 +124,15 @@ type tokenPredictor interface {
 
 func newModel(p Params, c *coder, buf []byte, window int) *model {
 	pp := p
-	if p.Model != 0 {
+	switch p.Model {
+	case 0:
+	case modelZlibExact:
+		pp.Model = 0
+	default:
 		pp = fallbackParams
 	}
 	m := &model{p: p, pp: pp, c: c, f: newFinder(buf, pp.maxDist(), pp.Hash == 1), pos: window, cachePos: -1, prevCount: -1, prevStored: -1}
+	initProbs(&m.cExact[0], &m.cExact[1])
 	initProbs(&m.cHdrPred, &m.cFinal, &m.cPadZero, &m.cStoredEq, &m.cCountEq, &m.cLong258, &m.cTrailZero, &m.cEsc[0], &m.cEsc[1])
 	for i := range m.cType {
 		initSlice(m.cType[i][:])
@@ -136,6 +147,7 @@ func newModel(p Params, c *coder, buf []byte, window int) *model {
 	m.f.early = pp.EarlyExit == 1
 	m.gCount, m.gHdrBits, m.gLonger, m.gShorter, m.gLen, m.gRaw = newGamma(), newGamma(), newGamma(), newGamma(), newGamma(), newGamma()
 	m.gHop[0], m.gHop[1] = newGamma(), newGamma()
+	m.gExact = newGamma()
 	if p.Model != 0 {
 		m.mc = modelByID(p.Model).newCoder(m)
 	}
@@ -224,7 +236,50 @@ func (m *model) codeHuffman(b *blk) error {
 	if c.dec {
 		b.tokens = b.tokens[:0]
 	}
-	for t := range n {
+	first := 0
+	if m.exact {
+		// One bit when the block is the predictor's tokens; else how many
+		// of its first are, the rest coded one by one.
+		k, done := 0, false
+		if !c.dec {
+			k = m.exactPrefix(b.tokens)
+			done = k == n
+		}
+		c.cat = catBlock
+		if c.bit(&m.cExact[m.prevExact], b2i(k != n)) == 0 {
+			k = n
+		} else if v, ok := c.gamma(m.gExact, uint32(k)); !ok || int(v) >= n {
+			return errSide
+		} else {
+			k = int(v)
+		}
+		m.prevExact = b2i(k == n)
+		for t := range k {
+			var tok gzip.Token
+			switch {
+			case done: // the dry run left the predictor past the block
+				tok = b.tokens[t]
+			case m.pos >= len(m.f.buf):
+				return errSide
+			default:
+				tok = m.predicted()
+			}
+			if c.dec {
+				b.tokens = append(b.tokens, tok)
+			}
+			if c.stats != nil {
+				if tok.IsMatch() {
+					c.stats.Matches++
+					c.stats.LenExact++
+					c.stats.DistExact++
+				} else {
+					c.stats.Literals++
+				}
+			}
+		}
+		first = k
+	}
+	for t := first; t < n; t++ {
 		var act gzip.Token
 		if !c.dec {
 			act = b.tokens[t]
@@ -237,9 +292,15 @@ func (m *model) codeHuffman(b *blk) error {
 			b.tokens = append(b.tokens, tok)
 		}
 	}
+	return m.codeTail(b)
+}
+
+// codeTail codes what follows a Huffman block's tokens: a dynamic one's
+// header.
+func (m *model) codeTail(b *blk) error {
 	if b.typ == 2 && !m.fitting {
-		if c.stats != nil {
-			c.stats.Dynamic++
+		if m.c.stats != nil {
+			m.c.stats.Dynamic++
 		}
 		return m.codeHeader(b)
 	}
@@ -304,11 +365,7 @@ func (m *model) token(act gzip.Token) (gzip.Token, error) {
 		if c.stats != nil {
 			c.stats.Literals++
 		}
-		if m.tp != nil {
-			m.tp.took(i, 1)
-		}
-		m.pos++
-		m.prevMatch = 0
+		m.tookLiteral(i)
 		return gzip.LiteralToken(f.buf[i]), nil
 	}
 
@@ -405,18 +462,77 @@ func (m *model) token(act gzip.Token) (gzip.Token, error) {
 			c.stats.LenExact++
 		}
 	}
+	m.tookMatch(i, l)
+	return tok, nil
+}
+
+// tookLiteral moves the predictor past a literal at i.
+func (m *model) tookLiteral(i int) {
+	if m.tp != nil {
+		m.tp.took(i, 1)
+	}
+	m.pos = i + 1
+	m.prevMatch = 0
+}
+
+// tookMatch moves the predictor past a match at i, l long, inserting its
+// positions as the encoder does.
+func (m *model) tookMatch(i, l int) {
 	if m.tp != nil {
 		m.tp.took(i, l)
 	}
 	if m.pp.MaxInsert == 0 || l <= m.pp.MaxInsert {
-		f.insertRun(i+1, i+l)
-	} else if f.ng {
-		f.insert(i + l - 1)
+		m.f.insertRun(i+1, i+l)
+	} else if m.f.ng {
+		m.f.insert(i + l - 1)
 	}
 	m.hashed = i + l
 	m.pos = i + l
 	m.prevMatch = 1
-	return tok, nil
+}
+
+// predicted is the predictor's token at m.pos, the predictor moved past it.
+func (m *model) predicted() gzip.Token {
+	i := m.pos
+	l, d, kind, _ := m.predict(i)
+	if kind == kindMatch {
+		m.tookMatch(i, l)
+		return gzip.MatchToken(l, d)
+	}
+	m.tookLiteral(i)
+	return gzip.LiteralToken(m.f.buf[i])
+}
+
+// exactState is the predictor's state besides the finder's tables, which
+// log their writes, that a block's dry run starts from.
+type exactState struct {
+	pos, hashed, cachePos, cacheLen, cacheDist int
+	prevMatch                                  int
+	cacheExhausted                             bool
+}
+
+// exactPrefix is how many of toks, from the first, are the predictor's.
+// If all are, the predictor is left past them; otherwise as it was.
+func (m *model) exactPrefix(toks []gzip.Token) int {
+	s, f := &m.saved, m.f
+	f.mark()
+	s.pos, s.hashed, s.cachePos, s.cacheLen, s.cacheDist = m.pos, m.hashed, m.cachePos, m.cacheLen, m.cacheDist
+	s.prevMatch, s.cacheExhausted = m.prevMatch, m.cacheExhausted
+	k := 0
+	for _, t := range toks {
+		if m.pos >= len(f.buf) || m.predicted() != t {
+			break
+		}
+		k++
+	}
+	if k == len(toks) {
+		f.done(true)
+		return k
+	}
+	f.done(false)
+	m.pos, m.hashed, m.cachePos, m.cacheLen, m.cacheDist = s.pos, s.hashed, s.cachePos, s.cacheLen, s.cacheDist
+	m.prevMatch, m.cacheExhausted = s.prevMatch, s.cacheExhausted
+	return k
 }
 
 // mismatch is the error for a match at i the plain text contradicts: when

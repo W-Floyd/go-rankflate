@@ -96,8 +96,9 @@ func halve(pc *parsed, maxK, n, sample int) ([]Params, error) {
 }
 
 // settle finishes a ranking of the zlib family, ps: a variant of its best
-// with its own search races it, K is capped at maxK, and a registered
-// model that fit, mp, races the best.
+// with its own search races it, K is capped at maxK, a registered model
+// that fit, mp, races the best, and the zlib family's code its blocks
+// exactly (model 4).
 func settle(pc *parsed, ps []Params, maxK, n, sample int, mp Params, mok bool) []Params {
 	// A variant of the fit with its own search, which MaxK cannot cap; it
 	// must win clearly, the sample being short for so deep a search.
@@ -121,6 +122,9 @@ func settle(pc *parsed, ps []Params, maxK, n, sample int, mp Params, mok bool) [
 		if errA == nil && errB == nil && len(a) < len(b) {
 			ps = append([]Params{mp}, ps...)[:max(n, 1)]
 		}
+	}
+	for i := range ps {
+		ps[i] = exactOf(ps[i])
 	}
 	return ps
 }
