@@ -1,6 +1,7 @@
-package rankflate
+package libdeflate
 
 import (
+	"github.com/W-Floyd/go-rankflate/internal/core"
 	"math/bits"
 	"sync"
 )
@@ -42,7 +43,7 @@ type ldLook struct{ pos, l, d int }
 const (
 	ldHash3Order = 15
 	ldHash4Order = 16
-	ldHCTables   = 1<<ldHash3Order + 1<<ldHash4Order + windowSize
+	ldHCTables   = 1<<ldHash3Order + 1<<ldHash4Order + core.WindowSize
 )
 
 // ldLevelConfig is libdeflate's level table: the parser, max_search_depth
@@ -58,7 +59,7 @@ func newLDHC(level int, buf []byte, start int) *ldHC {
 	t := &ldHC{buf: buf, lazy: cfg[0], depth: cfg[1], nice0: cfg[2], tb: tb,
 		h3: v[:1<<ldHash3Order], h4: v[1<<ldHash3Order : 1<<ldHash3Order+1<<ldHash4Order], next: v[1<<ldHash3Order+1<<ldHash4Order:]}
 	t.nh, t.pend.pos, t.look.pos = start, -1, -1
-	from := max(0, start-windowSize)
+	from := max(0, start-core.WindowSize)
 	if from == 0 {
 		t.nh = -1
 	}
@@ -77,7 +78,7 @@ func (t *ldHC) hashes() (uint32, uint32) {
 	if t.nh < 0 || t.nh+4 > len(t.buf) {
 		return 0, 0
 	}
-	v := le32(t.buf, t.nh)
+	v := core.Le32(t.buf, t.nh)
 	return (v & 0xffffff) * 0x1E35A7BD >> (32 - ldHash3Order), v * 0x1E35A7BD >> (32 - ldHash4Order)
 }
 
@@ -85,7 +86,7 @@ func (t *ldHC) hashes() (uint32, uint32) {
 func (t *ldHC) insert(j int) {
 	h3, h4 := t.hashes()
 	t.h3[h3] = int32(j + t.tb.bias)
-	t.next[j&wmask] = t.h4[h4]
+	t.next[j&core.Wmask] = t.h4[h4]
 	t.h4[h4] = int32(j + t.tb.bias)
 	t.nh = j + 1
 }
@@ -94,7 +95,7 @@ func (t *ldHC) insert(j int) {
 // than bestLen within depth chain entries, or bestLen and distance 0.
 func (t *ldHC) longest(i, bestLen, depth int) (int, int) {
 	buf := t.buf
-	maxLen := min(maxMatch, len(buf)-i)
+	maxLen := min(core.MaxMatch, len(buf)-i)
 	nice := min(t.nice0, maxLen)
 	if maxLen < 5 {
 		return bestLen, 0
@@ -103,33 +104,33 @@ func (t *ldHC) longest(i, bestLen, depth int) (int, int) {
 	bias := t.tb.bias
 	n3, n4 := int(t.h3[h3])-bias, int(t.h4[h4])-bias
 	t.h3[h3], t.h4[h4] = int32(i+bias), int32(i+bias)
-	t.next[i&wmask] = int32(n4 + bias)
+	t.next[i&core.Wmask] = int32(n4 + bias)
 	t.nh = i + 1
-	cutoff := i - windowSize
+	cutoff := i - core.WindowSize
 	bestPos := i
 	advance := func() bool {
-		n4 = int(t.next[n4&wmask]) - bias
+		n4 = int(t.next[n4&core.Wmask]) - bias
 		depth--
 		return n4 > cutoff && depth != 0
 	}
-	seq4 := le32(buf, i)
+	seq4 := core.Le32(buf, i)
 	if bestLen < 4 {
 		if n3 <= cutoff {
 			return bestLen, i - bestPos
 		}
-		if bestLen < 3 && le32(buf, n3)&0xffffff == seq4&0xffffff {
+		if bestLen < 3 && core.Le32(buf, n3)&0xffffff == seq4&0xffffff {
 			bestLen, bestPos = 3, n3
 		}
 		if n4 <= cutoff {
 			return bestLen, i - bestPos
 		}
-		for le32(buf, n4) != seq4 {
+		for core.Le32(buf, n4) != seq4 {
 			if !advance() {
 				return bestLen, i - bestPos
 			}
 		}
 		bestPos = n4
-		bestLen = 4 + matchLen(buf, n4+4, i+4, maxLen-4)
+		bestLen = 4 + core.MatchLen(buf, n4+4, i+4, maxLen-4)
 		if bestLen >= nice || !advance() {
 			return bestLen, i - bestPos
 		}
@@ -137,12 +138,12 @@ func (t *ldHC) longest(i, bestLen, depth int) (int, int) {
 		return bestLen, 0
 	}
 	for {
-		for le32(buf, n4+bestLen-3) != le32(buf, i+bestLen-3) || le32(buf, n4) != seq4 {
+		for core.Le32(buf, n4+bestLen-3) != core.Le32(buf, i+bestLen-3) || core.Le32(buf, n4) != seq4 {
 			if !advance() {
 				return bestLen, i - bestPos
 			}
 		}
-		if l := 4 + matchLen(buf, n4+4, i+4, maxLen-4); l > bestLen {
+		if l := 4 + core.MatchLen(buf, n4+4, i+4, maxLen-4); l > bestLen {
 			bestLen, bestPos = l, n4
 			if bestLen >= nice {
 				return bestLen, i - bestPos
@@ -198,7 +199,7 @@ func (t *ldHC) chooseMinLen(used int) int {
 func (t *ldHC) block(i int, _ bool) {
 	n := len(t.buf) - i
 	if n < 512 {
-		t.minLen = minMatch
+		t.minLen = core.MinMatch
 	} else {
 		var used [256]bool
 		for _, c := range t.buf[i : i+min(n, 4096)] {
@@ -206,7 +207,7 @@ func (t *ldHC) block(i int, _ bool) {
 		}
 		k := 0
 		for _, u := range used {
-			k += b2i(u)
+			k += core.B2i(u)
 		}
 		t.minLen = t.chooseMinLen(k)
 	}
@@ -223,14 +224,14 @@ func (t *ldHC) recalc() {
 	}
 	cut, k := sum>>10, 0
 	for _, f := range t.litFreq {
-		k += b2i(f > cut)
+		k += core.B2i(f > cut)
 	}
 	t.minLen = t.chooseMinLen(k)
 }
 
 func bsr32(v int) int { return bits.Len32(uint32(v)) - 1 }
 
-func (t *ldHC) lookup(i int) (int, int) {
+func (t *ldHC) Lookup(i int) (int, int) {
 	if t.lazy == 0 {
 		return t.lookupGreedy(i)
 	}
@@ -266,7 +267,7 @@ func (t *ldHC) lookup(i int) (int, int) {
 }
 
 func (t *ldHC) acceptable(l, d int) bool {
-	return l >= t.minLen && !(l == minMatch && d > 8192)
+	return l >= t.minLen && !(l == core.MinMatch && d > 8192)
 }
 
 // have is the lazy parse given a match at i: taken if nice, else looked
@@ -301,13 +302,13 @@ func (t *ldHC) lookupGreedy(i int) (int, int) {
 	t.skip(t.at, i-t.at)
 	l, d := t.longest(i, t.minLen-1, t.depth)
 	t.at = i + 1
-	if l >= t.minLen && (l > minMatch || d <= 4096) {
+	if l >= t.minLen && (l > core.MinMatch || d <= 4096) {
 		return l, d
 	}
 	return 0, 0
 }
 
-func (t *ldHC) took(i, l int) {
+func (t *ldHC) Took(i, l int) {
 	if l == 1 {
 		t.litFreq[t.buf[i]]++
 		t.at = max(t.at, i+1)

@@ -1,4 +1,6 @@
-package rankflate
+package libdeflate
+
+import "github.com/W-Floyd/go-rankflate/internal/core"
 
 // ldFast is libdeflate's level-1 parse (deflate_compress_fastest): a hash
 // table of two-entry buckets over 4 bytes (ht_matchfinder), every position
@@ -63,26 +65,26 @@ func newLDFast(buf []byte, start int) *ldFast {
 	if start == 0 {
 		return t
 	}
-	from := max(0, start-windowSize)
+	from := max(0, start-core.WindowSize)
 	t.base = from
 	if from > 0 {
-		t.nextHash = ldHash(le32(buf, from))
+		t.nextHash = ldHash(core.Le32(buf, from))
 	}
 	t.skip(from, start-from, len(buf))
 	if start+4 <= len(buf) {
-		t.nextHash = ldHash(le32(buf, start))
+		t.nextHash = ldHash(core.Le32(buf, start))
 	}
 	return t
 }
 
 func (t *ldFast) valid(n, cur int) bool {
-	return n > t.clob && cur-n < windowSize
+	return n > t.clob && cur-n < core.WindowSize
 }
 
 func (t *ldFast) release() { t.tb.put() }
 
 // lookup is ht_matchfinder_longest_match at i, inserting i.
-func (t *ldFast) lookup(i int) (int, int) {
+func (t *ldFast) Lookup(i int) (int, int) {
 	buf := t.buf
 	rem := len(buf) - i
 	if rem < 5 {
@@ -90,14 +92,14 @@ func (t *ldFast) lookup(i int) (int, int) {
 		// the chunk are unknown.
 		return 0, 0
 	}
-	maxLen := min(maxMatch, rem)
+	maxLen := min(core.MaxMatch, rem)
 	nice := min(ldNice1, maxLen)
-	if i-t.base == windowSize {
-		t.clob, t.base = t.base, t.base+windowSize
+	if i-t.base == core.WindowSize {
+		t.clob, t.base = t.base, t.base+core.WindowSize
 	}
 	h := t.nextHash
-	t.nextHash = ldHash(le32(buf, i+1))
-	seq := le32(buf, i)
+	t.nextHash = ldHash(core.Le32(buf, i+1))
+	seq := core.Le32(buf, i)
 	b := t.tab[2*h : 2*h+2 : 2*h+2]
 	if t.logging {
 		t.undo = append(t.undo, ldUndo{h, [2]int32{b[0], b[1]}})
@@ -111,18 +113,18 @@ func (t *ldFast) lookup(i int) (int, int) {
 	n1 := int(b[1]) - bias
 	b[1] = int32(n0 + bias)
 	best, bestPos := 0, 0
-	if le32(buf, n0) == seq {
-		best, bestPos = 4+matchLen(buf, n0+4, i+4, maxLen-4), n0
+	if core.Le32(buf, n0) == seq {
+		best, bestPos = 4+core.MatchLen(buf, n0+4, i+4, maxLen-4), n0
 		if !t.valid(n1, i) || best >= nice {
 			return best, i - bestPos
 		}
-		if le32(buf, n1) == seq {
-			if l := 4 + matchLen(buf, n1+4, i+4, maxLen-4); l > best {
+		if core.Le32(buf, n1) == seq {
+			if l := 4 + core.MatchLen(buf, n1+4, i+4, maxLen-4); l > best {
 				best, bestPos = l, n1
 			}
 		}
-	} else if t.valid(n1, i) && le32(buf, n1) == seq {
-		best, bestPos = 4+matchLen(buf, n1+4, i+4, maxLen-4), n1
+	} else if t.valid(n1, i) && core.Le32(buf, n1) == seq {
+		best, bestPos = 4+core.MatchLen(buf, n1+4, i+4, maxLen-4), n1
 	}
 	if best == 0 {
 		return 0, 0
@@ -132,7 +134,7 @@ func (t *ldFast) lookup(i int) (int, int) {
 
 // took is told of the token at i, l bytes long: a match's other positions
 // are inserted as ht_matchfinder_skip_bytes does.
-func (t *ldFast) took(i, l int) {
+func (t *ldFast) Took(i, l int) {
 	if l > 1 {
 		t.skip(i+1, l-1, len(t.buf))
 	}
@@ -143,14 +145,14 @@ func (t *ldFast) skip(s, count, end int) {
 	if count <= 0 || count+5 > end-s {
 		return
 	}
-	if s-t.base+count-1 >= windowSize {
-		t.clob, t.base = t.base, t.base+windowSize
+	if s-t.base+count-1 >= core.WindowSize {
+		t.clob, t.base = t.base, t.base+core.WindowSize
 	}
 	buf := t.buf
 	h := t.nextHash
 	for j := s; j < s+count; j++ {
 		if j != s {
-			h = ldHash(le32(buf, j))
+			h = ldHash(core.Le32(buf, j))
 		}
 		b := t.tab[2*h : 2*h+2 : 2*h+2]
 		if t.logging {
@@ -158,5 +160,5 @@ func (t *ldFast) skip(s, count, end int) {
 		}
 		b[1], b[0] = b[0], int32(j+t.tb.bias)
 	}
-	t.nextHash = ldHash(le32(buf, s+count))
+	t.nextHash = ldHash(core.Le32(buf, s+count))
 }

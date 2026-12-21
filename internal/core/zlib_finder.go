@@ -1,4 +1,4 @@
-package rankflate
+package core
 
 import (
 	"bytes"
@@ -8,11 +8,11 @@ import (
 )
 
 const (
-	windowSize = 32768
-	wmask      = windowSize - 1
+	WindowSize = 32768
+	Wmask      = WindowSize - 1
 	hashBits   = 15
-	minMatch   = 3
-	maxMatch   = 258
+	MinMatch   = 3
+	MaxMatch   = 258
 )
 
 // finder holds hash chains over 3-byte prefixes of buf, the window then the
@@ -21,9 +21,9 @@ const (
 // The hash is zlib's (15 bits over 3 bytes, shift 5) or zlib-ng's (16 bits
 // over 4 bytes), so a chain holds the same positions, collisions included,
 // as theirs.
-type finder struct {
-	buf  []byte
-	head []int32
+type Finder struct {
+	Buf  []byte
+	Head []int32
 	// prev holds, as zlib's does, each position's link in a ring of the
 	// window: here as the distance back, 0 for none or past the window,
 	// which halves its cache footprint.
@@ -38,12 +38,12 @@ type finder struct {
 	// skipZero: buf[0] is never a candidate, as zlib's window index 0
 	// (its "no entry"), the stream's first byte, is not. Model 0 predates
 	// it.
-	skipZero bool
+	SkipZero bool
 }
 
 // lo is the farthest candidate at i, exclusive.
-func (f *finder) lo(i int) int {
-	if f.skipZero {
+func (f *Finder) Lo(i int) int {
+	if f.SkipZero {
 		return max(i-f.maxDist, 0)
 	}
 	return i - f.maxDist
@@ -53,21 +53,21 @@ func (f *finder) lo(i int) int {
 // since only inserted positions' links are read.
 var finderPools [2]sync.Pool
 
-func newFinder(buf []byte, maxDist int, ng bool) *finder {
-	f, _ := finderPools[b2i(ng)].Get().(*finder)
+func NewFinder(buf []byte, maxDist int, ng bool) *Finder {
+	f, _ := finderPools[B2i(ng)].Get().(*Finder)
 	if f == nil {
 		bits := hashBits
 		if ng {
 			bits = 16
 		}
-		f = &finder{head: make([]int32, 1<<bits), prev: make([]uint16, windowSize)}
+		f = &Finder{Head: make([]int32, 1<<bits), prev: make([]uint16, WindowSize)}
 	}
-	f.buf, f.maxDist, f.ng, f.hashLen, f.early, f.skipZero = buf, maxDist, ng, 3, false, false
+	f.Buf, f.maxDist, f.ng, f.hashLen, f.early, f.SkipZero = buf, maxDist, ng, 3, false, false
 	if ng {
 		f.hashLen = 4
 	}
-	for i := range f.head {
-		f.head[i] = noPos
+	for i := range f.Head {
+		f.Head[i] = noPos
 	}
 	return f
 }
@@ -76,37 +76,37 @@ func newFinder(buf []byte, maxDist int, ng bool) *finder {
 const noPos = -1 << 30
 
 // release returns the finder's tables for reuse.
-func (f *finder) release() {
-	f.buf = nil
-	finderPools[b2i(f.ng)].Put(f)
+func (f *Finder) release() {
+	f.Buf = nil
+	finderPools[B2i(f.ng)].Put(f)
 }
 
-func (f *finder) hash(i int) uint32 {
+func (f *Finder) Hash(i int) uint32 {
 	if f.ng {
-		return binary.LittleEndian.Uint32(f.buf[i:]) * 2654435761 >> 16
+		return binary.LittleEndian.Uint32(f.Buf[i:]) * 2654435761 >> 16
 	}
-	b := f.buf[i : i+3]
+	b := f.Buf[i : i+3]
 	return (uint32(b[0])<<10 ^ uint32(b[1])<<5 ^ uint32(b[2])) & (1<<hashBits - 1)
 }
 
 // insert adds position i, if the bytes hashed start there.
-func (f *finder) insert(i int) {
-	if i+f.hashLen > len(f.buf) {
+func (f *Finder) Insert(i int) {
+	if i+f.hashLen > len(f.Buf) {
 		return
 	}
-	f.link(i, f.hash(i))
+	f.link(i, f.Hash(i))
 }
 
-func (f *finder) link(i int, h uint32) {
-	d := i - int(f.head[h])
-	if d > windowSize {
+func (f *Finder) link(i int, h uint32) {
+	d := i - int(f.Head[h])
+	if d > WindowSize {
 		d = 0
 	}
 	if f.logging {
-		f.undo = append(f.undo, finderUndo{h, f.head[h], f.prev[i&wmask]})
+		f.undo = append(f.undo, finderUndo{h, f.Head[h], f.prev[i&Wmask]})
 	}
-	f.prev[i&wmask] = uint16(d)
-	f.head[h] = int32(i)
+	f.prev[i&Wmask] = uint16(d)
+	f.Head[h] = int32(i)
 }
 
 // finderUndo is a link's previous values: head[h], and the ring slot of
@@ -119,35 +119,35 @@ type finderUndo struct {
 
 // mark starts logging the tables' writes; done stops, undoing them unless
 // keep.
-func (f *finder) mark() { f.logging, f.undo = true, f.undo[:0] }
+func (f *Finder) mark() { f.logging, f.undo = true, f.undo[:0] }
 
-func (f *finder) done(keep bool) {
+func (f *Finder) done(keep bool) {
 	f.logging = false
 	if keep {
 		return
 	}
 	for k := len(f.undo) - 1; k >= 0; k-- {
 		u := f.undo[k]
-		i := int(f.head[u.h]) // the position this link inserted
-		f.prev[i&wmask] = u.prev
-		f.head[u.h] = u.head
+		i := int(f.Head[u.h]) // the position this link inserted
+		f.prev[i&Wmask] = u.prev
+		f.Head[u.h] = u.head
 	}
 }
 
 // insertRun inserts positions a to b-1, rolling zlib's hash along.
-func (f *finder) insertRun(a, b int) {
-	b = min(b, len(f.buf)-f.hashLen+1)
+func (f *Finder) insertRun(a, b int) {
+	b = min(b, len(f.Buf)-f.hashLen+1)
 	if a >= b {
 		return
 	}
 	if f.ng {
 		for j := a; j < b; j++ {
-			f.link(j, f.hash(j))
+			f.link(j, f.Hash(j))
 		}
 		return
 	}
-	h := f.hash(a)
-	buf := f.buf
+	h := f.Hash(a)
+	buf := f.Buf
 	for j := a; ; {
 		f.link(j, h)
 		if j++; j >= b {
@@ -158,8 +158,8 @@ func (f *finder) insertRun(a, b int) {
 }
 
 // next is the entry after c on its chain, or -1.
-func (f *finder) next(c int) int {
-	d := int(f.prev[c&wmask])
+func (f *Finder) Next(c int) int {
+	d := int(f.prev[c&Wmask])
 	if d == 0 {
 		return -1
 	}
@@ -167,9 +167,9 @@ func (f *finder) next(c int) int {
 }
 
 // matchLen returns how many bytes, up to max, buf[a:] and buf[b:] share.
-func (f *finder) matchLen(a, b, max int) int { return matchLen(f.buf, a, b, max) }
+func (f *Finder) matchLen(a, b, max int) int { return MatchLen(f.Buf, a, b, max) }
 
-func matchLen(buf []byte, a, b, max int) int {
+func MatchLen(buf []byte, a, b, max int) int {
 	n := 0
 	for n+8 <= max {
 		x := binary.LittleEndian.Uint64(buf[a+n:]) ^ binary.LittleEndian.Uint64(buf[b+n:])
@@ -184,29 +184,29 @@ func matchLen(buf []byte, a, b, max int) int {
 	return n
 }
 
-func (f *finder) maxLen(i int) int { return min(maxMatch, len(f.buf)-i) }
+func (f *Finder) MaxLen(i int) int { return min(MaxMatch, len(f.Buf)-i) }
 
 // best returns the longest match at i longer than from among the first k
 // entries of its chain, the nearest of equals, stopping at one of nice
 // bytes or more, as zlib's longest_match: the nearest entry may be maxDist back, the others
 // less. exhausted reports that no chain entry in deflate's reach, 32 KiB,
 // went unvisited.
-func (f *finder) best(i, k, nice, from int) (length, dist int, exhausted bool) {
-	max := f.maxLen(i)
+func (f *Finder) best(i, k, nice, from int) (length, dist int, exhausted bool) {
+	max := f.MaxLen(i)
 	if max < f.hashLen || from >= max {
-		return 0, 0, max < minMatch
+		return 0, 0, max < MinMatch
 	}
 	nice = min(nice, max)
-	buf := f.buf
-	c := int(f.head[f.hash(i)])
+	buf := f.Buf
+	c := int(f.Head[f.Hash(i)])
 	if c < 0 || i-c > f.maxDist {
-		return 0, 0, c < 0 || i-c > windowSize
+		return 0, 0, c < 0 || i-c > WindowSize
 	}
-	if f.skipZero && c == 0 {
+	if f.SkipZero && c == 0 {
 		return 0, 0, false
 	}
-	lo := f.lo(i)
-	bestLen := minMatch - 1
+	lo := f.Lo(i)
+	bestLen := MinMatch - 1
 	if from > bestLen {
 		bestLen = from
 	}
@@ -221,7 +221,7 @@ func (f *finder) best(i, k, nice, from int) (length, dist int, exhausted bool) {
 		return f.result(bestLen, dist, false)
 	}
 	// Exhausted only if nothing in deflate's reach was left unvisited.
-	return f.result(bestLen, dist, c < 0 || i-c > windowSize)
+	return f.result(bestLen, dist, c < 0 || i-c > WindowSize)
 }
 
 // walkBest's outcomes.
@@ -237,14 +237,14 @@ const (
 // i-windowSize, so no link it reads was overwritten by i's.
 func walkBest(buf []byte, prev []uint16, i, c, lo, k, bestLen, max, nice int) (int, int, int, int) {
 	dist := 0
-	ring := (*[windowSize]uint16)(prev)
+	ring := (*[WindowSize]uint16)(prev)
 	// The 2 bytes ending at bestLen first, which reject most entries, then
 	// the first 3 in one load: entries sit below i, so c+4 <= i+3 <= len.
 	first := uint32(buf[i]) | uint32(buf[i+1])<<8 | uint32(buf[i+2])<<16
 	tail := binary.LittleEndian.Uint16(buf[i+bestLen-1:])
 	for {
 		if binary.LittleEndian.Uint16(buf[c+bestLen-1:]) == tail && binary.LittleEndian.Uint32(buf[c:])&0xffffff == first {
-			if l := 3 + matchLen(buf, c+3, i+3, max-3); l > bestLen {
+			if l := 3 + MatchLen(buf, c+3, i+3, max-3); l > bestLen {
 				bestLen, dist = l, i-c
 				if l >= nice {
 					return bestLen, dist, c, walkNice
@@ -252,7 +252,7 @@ func walkBest(buf []byte, prev []uint16, i, c, lo, k, bestLen, max, nice int) (i
 				tail = binary.LittleEndian.Uint16(buf[i+bestLen-1:])
 			}
 		}
-		d := int(ring[c&wmask])
+		d := int(ring[c&Wmask])
 		if d == 0 {
 			return bestLen, dist, -1, walkEnd
 		}
@@ -269,10 +269,10 @@ func walkBest(buf []byte, prev []uint16, i, c, lo, k, bestLen, max, nice int) (i
 // bestEarly is zlib-ng's longest_match below level 5: a candidate passing
 // its prefilter (two, four or eight bytes at the start and at the end of
 // the best length so far) but not longer ends the search.
-func (f *finder) bestEarly(i, k, nice, bestLen, c int) (int, int, bool) {
-	buf := f.buf
-	max := f.maxLen(i)
-	lo := f.lo(i)
+func (f *Finder) bestEarly(i, k, nice, bestLen, c int) (int, int, bool) {
+	buf := f.Buf
+	max := f.MaxLen(i)
+	lo := f.Lo(i)
 	dist := 0
 	for {
 		w := 2
@@ -292,7 +292,7 @@ func (f *finder) bestEarly(i, k, nice, bestLen, c int) (int, int, bool) {
 				return bestLen, dist, false
 			}
 		}
-		if c = f.next(c); c <= lo || c < 0 {
+		if c = f.Next(c); c <= lo || c < 0 {
 			break
 		}
 		k--
@@ -300,10 +300,10 @@ func (f *finder) bestEarly(i, k, nice, bestLen, c int) (int, int, bool) {
 			return f.result(bestLen, dist, false)
 		}
 	}
-	return f.result(bestLen, dist, c < 0 || i-c > windowSize)
+	return f.result(bestLen, dist, c < 0 || i-c > WindowSize)
 }
 
-func (f *finder) result(bestLen, dist int, exhausted bool) (int, int, bool) {
+func (f *Finder) result(bestLen, dist int, exhausted bool) (int, int, bool) {
 	if dist == 0 {
 		return 0, 0, exhausted
 	}
@@ -318,13 +318,13 @@ const (
 // walk visits, nearest first, the candidates at i matching at least length
 // bytes, skipping distance skip, until fn returns true. It gives up after
 // maxHops candidates or maxSteps chain entries.
-func (f *finder) walk(i, length, skip int, fn func(h, dist int) bool) {
-	buf := f.buf
+func (f *Finder) walk(i, length, skip int, fn func(h, dist int) bool) {
+	buf := f.Buf
 	if i+f.hashLen > len(buf) {
 		return
 	}
 	lo := i - f.maxDist
-	c := int(f.head[f.hash(i)])
+	c := int(f.Head[f.Hash(i)])
 	last := length - 1
 	h := 0
 	for steps := 0; c >= 0 && c >= lo && steps < maxSteps; steps++ {
@@ -337,18 +337,18 @@ func (f *finder) walk(i, length, skip int, fn func(h, dist int) bool) {
 				return
 			}
 		}
-		if c+windowSize == i && i+f.hashLen <= len(buf) {
+		if c+WindowSize == i && i+f.hashLen <= len(buf) {
 			// i, inserted before the walk, took c's slot in the ring: as
 			// zlib's prev would, the walk follows i's link.
-			c = f.next(i)
+			c = f.Next(i)
 		} else {
-			c = f.next(c)
+			c = f.Next(c)
 		}
 	}
 }
 
 // hops returns dist's index among the candidates walk visits, or false.
-func (f *finder) hops(i, length, skip, dist int) (int, bool) {
+func (f *Finder) Hops(i, length, skip, dist int) (int, bool) {
 	found := -1
 	f.walk(i, length, skip, func(h, d int) bool {
 		if d == dist {
@@ -361,7 +361,7 @@ func (f *finder) hops(i, length, skip, dist int) (int, bool) {
 }
 
 // nth returns the distance of the candidate walk visits h-th, or false.
-func (f *finder) nth(i, length, skip, h int) (int, bool) {
+func (f *Finder) Nth(i, length, skip, h int) (int, bool) {
 	dist := 0
 	f.walk(i, length, skip, func(j, d int) bool {
 		if j == h {
@@ -372,3 +372,7 @@ func (f *finder) nth(i, length, skip, h int) (int, bool) {
 	})
 	return dist, dist > 0
 }
+
+func Le32(b []byte, i int) uint32 { return binary.LittleEndian.Uint32(b[i:]) }
+
+func Le64(b []byte, i int) uint64 { return binary.LittleEndian.Uint64(b[i:]) }

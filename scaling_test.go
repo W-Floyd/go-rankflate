@@ -8,6 +8,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/W-Floyd/go-rankflate/internal/core"
 )
 
 // cpuTime is the process's user and system time so far.
@@ -49,7 +51,7 @@ func BenchmarkScaling(b *testing.B) {
 					o := *o
 					o.Workers = n
 					o.Verify = op != "analyze"
-					o.VerifySample = b2i(op == "analyze+verifyfull")
+					o.VerifySample = core.B2i(op == "analyze+verifyfull")
 					b.SetBytes(int64(plain.Len()))
 					cpu0 := cpuTime()
 					for b.Loop() {

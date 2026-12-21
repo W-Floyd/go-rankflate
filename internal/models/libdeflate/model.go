@@ -1,6 +1,8 @@
-package rankflate
+// Package libdeflate is model 2: libdeflate's levels 1 to 9.
+package libdeflate
 
 import (
+	"github.com/W-Floyd/go-rankflate/internal/core"
 	gzip "github.com/W-Floyd/go-rapidgzip"
 )
 
@@ -8,22 +10,24 @@ import (
 // finder and parse over the plain text (lib/deflate_compress.c, v1.27).
 // Params.Table is the compression level, 1 to 9; 10 to 12 parse
 // near-optimally, which this does not replay.
-type libdeflateModel struct{}
+type LibdeflateModel struct{}
+
+func init() { core.Register(LibdeflateModel{}) }
 
 // modelLibdeflate is libdeflateModel's ID.
-const modelLibdeflate = 2
+const ModelLibdeflate = 2
 
-func (libdeflateModel) ID() int      { return modelLibdeflate }
-func (libdeflateModel) Name() string { return "libdeflate" }
+func (LibdeflateModel) ID() int      { return ModelLibdeflate }
+func (LibdeflateModel) Name() string { return "libdeflate" }
 
-func (libdeflateModel) Valid(p Params) bool {
-	return p.Table >= 1 && p.Table <= 9 && p == Params{Model: modelLibdeflate, Table: p.Table}
+func (LibdeflateModel) Valid(p core.Params) bool {
+	return p.Table >= 1 && p.Table <= 9 && p == core.Params{Model: ModelLibdeflate, Table: p.Table}
 }
 
 // An ldParser is a libdeflate level's match finder and parse, its state
 // following the tokens coded.
 type ldParser interface {
-	tokenPredictor
+	core.TokenPredictor
 	// block is told a block starts at i, the stream's last if final.
 	block(i int, final bool)
 	// mark saves the state for a dry run; done ends it, restoring the
@@ -41,11 +45,11 @@ func newLDParser(level int, buf []byte, start int) ldParser {
 	return newLDHC(level, buf, start)
 }
 
-func (libdeflateModel) NewCoder(m *model) blockCoder {
-	c := &ldCoder{m: m, level: m.p.Table, tp: newLDParser(m.p.Table, m.f.buf, m.pos), hb: new(ldHeaderBuilder), gCount: newGamma()}
-	c.at = m.pos
-	m.tp, m.hdr = c.tp, c.hb.header
-	initProbs(&c.cExact[0], &c.cExact[1])
+func (LibdeflateModel) NewCoder(m *core.ModelState) core.BlockCoder {
+	c := &ldCoder{m: m, level: m.Params.Table, tp: newLDParser(m.Params.Table, m.Finder.Buf, m.Pos), hb: new(ldHeaderBuilder), gCount: core.NewGamma()}
+	c.at = m.Pos
+	m.Predictor, m.HeaderFn = c.tp, c.hb.header
+	core.InitProbs(&c.cExact[0], &c.cExact[1])
 	return c
 }
 
@@ -54,13 +58,13 @@ func (libdeflateModel) NewCoder(m *model) blockCoder {
 // levels, after a coded count of tokens; otherwise as the zlib family
 // does, its tokens predicted by the parse.
 type ldCoder struct {
-	m      *model
+	m      *core.ModelState
 	level  int
 	tp     ldParser
 	hb     *ldHeaderBuilder
 	at     int // where the parse of stored blocks has reached
-	cExact [2]prob
-	gCount *gamma
+	cExact [2]core.Prob
+	gCount *core.Gamma
 	prev   int // whether the block before was exact
 	// storedRun: the block before was stored and full, so the next stored
 	// one may continue the same libdeflate block.
@@ -75,56 +79,56 @@ const (
 	ldFastMatches = 8192
 )
 
-func (c *ldCoder) codeBlock(b *blk) error {
-	m, cd := c.m, c.m.c
-	cd.cat = catBlock
+func (c *ldCoder) CodeBlock(b *core.Block) error {
+	m, cd := c.m, c.m.Coder
+	cd.Cat = core.CatBlock
 	c.storedRun = false
-	c.tp.block(m.pos, b.final)
+	c.tp.block(m.Pos, b.Final)
 	exact := false
-	if !cd.dec {
+	if !cd.Dec {
 		exact = c.tryExact(b)
 	}
-	if cd.bit(&c.cExact[c.prev], b2i(!exact)) == 1 {
+	if cd.Bit(&c.cExact[c.prev], core.B2i(!exact)) == 1 {
 		c.prev = 0
-		err := m.codeHuffman(b)
-		c.at = m.pos
+		err := m.CodeHuffman(b)
+		c.at = m.Pos
 		return err
 	}
 	c.prev = 1
-	n := len(b.tokens)
+	n := len(b.Tokens)
 	if c.level != 1 {
-		v, ok := cd.gamma(c.gCount, uint32(n))
-		if !ok || int(v) > len(m.f.buf)-m.pos {
-			return errSide
+		v, ok := cd.Gamma(c.gCount, uint32(n))
+		if !ok || int(v) > len(m.Finder.Buf)-m.Pos {
+			return core.ErrSide
 		}
 		n = int(v)
 	}
-	start := m.pos
-	if cd.dec {
-		b.tokens = c.generate(b.final, n, b.tokens[:0])
+	start := m.Pos
+	if cd.Dec {
+		b.Tokens = c.generate(b.Final, n, b.Tokens[:0])
 	}
-	if cd.stats != nil {
-		for _, t := range b.tokens {
+	if cd.Stats != nil {
+		for _, t := range b.Tokens {
 			if t.IsMatch() {
-				cd.stats.Matches++
-				cd.stats.LenExact++
-				cd.stats.DistExact++
+				cd.Stats.Matches++
+				cd.Stats.LenExact++
+				cd.Stats.DistExact++
 			} else {
-				cd.stats.Literals++
+				cd.Stats.Literals++
 			}
 		}
 	}
 	plain := 0
-	for _, t := range b.tokens {
-		plain += tokenLen(t)
+	for _, t := range b.Tokens {
+		plain += core.TokenLen(t)
 	}
-	m.pos, c.at = start+plain, start+plain
-	m.prevMatch = 0
-	if b.typ == 2 && !m.fitting {
-		if cd.stats != nil {
-			cd.stats.Dynamic++
+	m.Pos, c.at = start+plain, start+plain
+	m.PrevMatch = 0
+	if b.Typ == 2 && !m.Fitting {
+		if cd.Stats != nil {
+			cd.Stats.Dynamic++
 		}
-		return m.codeHeader(b)
+		return m.CodeHeader(b)
 	}
 	return nil
 }
@@ -136,7 +140,7 @@ func (c *ldCoder) ends(final bool, start, pos, k, n, count int) bool {
 		return k >= count
 	}
 	if final {
-		return pos >= len(c.m.f.buf)
+		return pos >= len(c.m.Finder.Buf)
 	}
 	return pos >= start+ldFastBlock || n >= ldFastMatches
 }
@@ -144,22 +148,22 @@ func (c *ldCoder) ends(final bool, start, pos, k, n, count int) bool {
 // tryExact replays b's tokens through the parse; if they are its
 // prediction and end where it would, the parse keeps its new state,
 // otherwise it is rolled back.
-func (c *ldCoder) tryExact(b *blk) bool {
+func (c *ldCoder) tryExact(b *core.Block) bool {
 	t := c.tp
 	t.mark()
-	start := c.m.pos
-	buf := c.m.f.buf
+	start := c.m.Pos
+	buf := c.m.Finder.Buf
 	pos, n := start, 0
-	ok := len(b.tokens) > 0
-	for k, tok := range b.tokens {
-		l, d := t.lookup(pos)
+	ok := len(b.Tokens) > 0
+	for k, tok := range b.Tokens {
+		l, d := t.Lookup(pos)
 		if tok.IsMatch() {
 			al, ad := tok.Match()
 			if al != l || ad != d || tok.Long258() {
 				ok = false
 				break
 			}
-			t.took(pos, l)
+			t.Took(pos, l)
 			pos += l
 			n++
 		} else {
@@ -167,10 +171,10 @@ func (c *ldCoder) tryExact(b *blk) bool {
 				ok = false
 				break
 			}
-			t.took(pos, 1)
+			t.Took(pos, 1)
 			pos++
 		}
-		if c.ends(b.final, start, pos, k+1, n, len(b.tokens)) != (k == len(b.tokens)-1) {
+		if c.ends(b.Final, start, pos, k+1, n, len(b.Tokens)) != (k == len(b.Tokens)-1) {
 			ok = false
 			break
 		}
@@ -183,19 +187,19 @@ func (c *ldCoder) tryExact(b *blk) bool {
 // if not level 1.
 func (c *ldCoder) generate(final bool, count int, dst []gzip.Token) []gzip.Token {
 	t := c.tp
-	buf := c.m.f.buf
-	start := c.m.pos
+	buf := c.m.Finder.Buf
+	start := c.m.Pos
 	pos, k, n := start, 0, 0
 	for pos < len(buf) && !(c.level != 1 && k >= count) {
-		l, d := t.lookup(pos)
+		l, d := t.Lookup(pos)
 		if l != 0 {
 			dst = append(dst, gzip.MatchToken(l, d))
-			t.took(pos, l)
+			t.Took(pos, l)
 			pos += l
 			n++
 		} else {
 			dst = append(dst, gzip.LiteralToken(buf[pos]))
-			t.took(pos, 1)
+			t.Took(pos, 1)
 			pos++
 		}
 		k++
@@ -208,9 +212,9 @@ func (c *ldCoder) generate(final bool, count int, dst []gzip.Token) []gzip.Token
 
 // stored runs the parse over a stored block: libdeflate chooses a block's
 // type after parsing it, and writes one stored as runs of 65535 bytes.
-func (c *ldCoder) stored(from, to int) {
+func (c *ldCoder) Stored(from, to int) {
 	if !c.storedRun || c.at != from {
-		c.tp.block(from, to >= len(c.m.f.buf))
+		c.tp.block(from, to >= len(c.m.Finder.Buf))
 	}
 	c.storedRun = to-from == 65535
 	c.at = ldParse(c.tp, max(c.at, from), to)
@@ -218,16 +222,16 @@ func (c *ldCoder) stored(from, to int) {
 
 // ldParse runs the parse from from to the first token boundary at or past
 // to, which it returns.
-func ldParse(t tokenPredictor, from, to int) int {
+func ldParse(t core.TokenPredictor, from, to int) int {
 	i := from
 	for i < to {
-		l, _ := t.lookup(i)
+		l, _ := t.Lookup(i)
 		if l == 0 {
-			t.took(i, 1)
+			t.Took(i, 1)
 			i++
 			continue
 		}
-		t.took(i, l)
+		t.Took(i, l)
 		i += l
 	}
 	return i
@@ -239,7 +243,7 @@ var ldTieOrder = []int{6, 9, 1, 5, 7, 8, 4, 3, 2}
 
 // recognize replays each level over the start of pc, then the best on
 // more of it.
-func (libdeflateModel) Recognize(pc *parsed, bound int) (Params, int, int, bool) {
+func (LibdeflateModel) Recognize(pc *core.Parsed, bound int) (core.Params, int, int, bool) {
 	levels := ldTieOrder
 	bestMiss, bestTok := -1, 0
 	for _, budget := range []int{recognizeMatches / 16, recognizeMatches} {
@@ -259,14 +263,14 @@ func (libdeflateModel) Recognize(pc *parsed, bound int) (Params, int, int, bool)
 			b = misses
 		}
 		if len(keep) == 0 {
-			return Params{}, 0, 0, false
+			return core.Params{}, 0, 0, false
 		}
 		levels = keep
 		if !more {
 			break // the sample is all replayed
 		}
 	}
-	return Params{Model: modelLibdeflate, Table: levels[0]}, bestMiss, bestTok, bestMiss == 0 && bestTok >= 32
+	return core.Params{Model: ModelLibdeflate, Table: levels[0]}, bestMiss, bestTok, bestMiss == 0 && bestTok >= 32
 }
 
 // recognizeMatches bounds libdeflate's: literals tell little of the level,
@@ -276,41 +280,41 @@ const recognizeMatches = 1 << 14
 // ldReplay runs level's parse over the start of pc, following its tokens,
 // and counts those it mispredicts, over about budget matches; ok is false
 // once they pass bound.
-func ldReplay(level int, pc *parsed, bound, budget int) (misses, tokens, matches int, ok bool) {
-	tp := newLDParser(level, pc.buf, pc.window)
+func ldReplay(level int, pc *core.Parsed, bound, budget int) (misses, tokens, matches int, ok bool) {
+	tp := newLDParser(level, pc.Buf, pc.Window)
 	defer tp.release()
-	pos := pc.window
+	pos := pc.Window
 	storedRun := false
 	at := pos
-	for _, b := range pc.blocks {
-		if b.typ == 0 {
-			to := pos + int(b.len)
+	for _, b := range pc.Blocks {
+		if b.Typ == 0 {
+			to := pos + int(b.Len)
 			if !storedRun || at != pos {
-				tp.block(pos, b.final)
+				tp.block(pos, b.Final)
 			}
-			storedRun = b.len == 65535
+			storedRun = b.Len == 65535
 			at = ldParse(tp, max(at, pos), to)
 			pos = to
 			continue
 		}
 		storedRun = false
-		tp.block(pos, b.final)
-		for _, t := range b.ctoks {
-			if t&litRun != 0 {
-				for range int(t &^ litRun) {
-					if l, _ := tp.lookup(pos); l != 0 {
+		tp.block(pos, b.Final)
+		for _, t := range b.Ctoks {
+			if t&core.LitRun != 0 {
+				for range int(t &^ core.LitRun) {
+					if l, _ := tp.Lookup(pos); l != 0 {
 						misses++
 					}
-					tp.took(pos, 1)
+					tp.Took(pos, 1)
 					tokens++
 					pos++
 				}
 			} else {
 				l, d := t.Match()
-				if pl, pd := tp.lookup(pos); pl != l || pd != d {
+				if pl, pd := tp.Lookup(pos); pl != l || pd != d {
 					misses++
 				}
-				tp.took(pos, l)
+				tp.Took(pos, l)
 				tokens++
 				matches++
 				pos += l

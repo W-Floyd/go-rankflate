@@ -1,31 +1,35 @@
-package rankflate
+// Package gotable is model 1: Go's compress/flate fast encoders.
+package gotable
 
 import (
 	"fmt"
 
+	"github.com/W-Floyd/go-rankflate/internal/core"
 	gzip "github.com/W-Floyd/go-rapidgzip"
 )
 
 // goTableModel predicts the tokens of Go's compress/flate fast encoders
 // (the goTables family) by running the encoder on the plain text.
-type goTableModel struct{}
+type GoTableModel struct{}
+
+func init() { core.Register(GoTableModel{}) }
 
 // modelGoTable is goTableModel's ID.
-const modelGoTable = 1
+const ModelGoTable = 1
 
-func (goTableModel) ID() int      { return modelGoTable }
-func (goTableModel) Name() string { return "go-table" }
+func (GoTableModel) ID() int      { return ModelGoTable }
+func (GoTableModel) Name() string { return "go-table" }
 
-func (goTableModel) Valid(p Params) bool {
-	return p.Table >= 0 && p.Table < len(goTables) && p == Params{Model: modelGoTable, Table: p.Table}
+func (GoTableModel) Valid(p core.Params) bool {
+	return p.Table >= 0 && p.Table < len(goTables) && p == core.Params{Model: ModelGoTable, Table: p.Table}
 }
 
 // recognizePieces bounds the replay: enough to tell, without Detect's
 // halving over the zlib family.
 const recognizePieces = 3
 
-func (goTableModel) Recognize(pc *parsed, bound int) (Params, int, int, bool) {
-	var best Params
+func (GoTableModel) Recognize(pc *core.Parsed, bound int) (core.Params, int, int, bool) {
+	var best core.Params
 	bestMiss, bestTok := 0, 0
 	found := false
 	for ti := range goTables {
@@ -35,7 +39,7 @@ func (goTableModel) Recognize(pc *parsed, bound int) (Params, int, int, bool) {
 			continue
 		}
 		if !found || misses < bestMiss {
-			best, bestMiss, bestTok, found = Params{Model: modelGoTable, Table: ti}, misses, tokens, true
+			best, bestMiss, bestTok, found = core.Params{Model: ModelGoTable, Table: ti}, misses, tokens, true
 			bound = misses
 		}
 	}
@@ -45,23 +49,23 @@ func (goTableModel) Recognize(pc *parsed, bound int) (Params, int, int, bool) {
 
 // replay runs table family g over the start of pc, counting the tokens it
 // mispredicts; ok is false once they pass bound.
-func replay(g *goTable, pc *parsed, bound int) (misses, tokens int, ok bool) {
+func replay(g *goTable, pc *core.Parsed, bound int) (misses, tokens int, ok bool) {
 	e := newGoEnc(g)
-	warm(e, pc.buf, pc.window)
+	warm(e, pc.Buf, pc.Window)
 	// The tokens' starts, from the blocks.
-	pos := pc.window
+	pos := pc.Window
 	actual := make(map[int]gzip.Token)
-	last := pc.window
+	last := pc.Window
 	var toks []gzip.Token
-	for _, b := range pc.blocks {
-		if b.typ == 0 {
-			pos += int(b.len)
+	for _, b := range pc.Blocks {
+		if b.Typ == 0 {
+			pos += int(b.Len)
 			continue
 		}
-		toks = b.expand(toks[:0], pc.buf[pos:pos+b.plainLen()])
+		toks = b.Expand(toks[:0], pc.Buf[pos:pos+b.PlainLen()])
 		for _, t := range toks {
 			actual[pos] = t
-			pos += tokenLen(t)
+			pos += core.TokenLen(t)
 		}
 		last = pos
 		if len(actual) > recognizePieces*g.BlockSize/4 {
@@ -69,10 +73,10 @@ func replay(g *goTable, pc *parsed, bound int) (misses, tokens int, ok bool) {
 		}
 	}
 	var pred []gzip.Token
-	for s, n := pc.window, 0; s < last && n < recognizePieces; n++ {
+	for s, n := pc.Window, 0; s < last && n < recognizePieces; n++ {
 		end := min(last, s+g.BlockSize)
 		var m bool
-		pred, m = e.block(pc.buf, s, end, pred[:0])
+		pred, m = e.block(pc.Buf, s, end, pred[:0])
 		_ = m
 		p := s
 		for _, t := range pred {
@@ -83,7 +87,7 @@ func replay(g *goTable, pc *parsed, bound int) (misses, tokens int, ok bool) {
 				}
 			}
 			tokens++
-			p += tokenLen(t)
+			p += core.TokenLen(t)
 		}
 		s = end
 	}
@@ -100,15 +104,15 @@ func warm(e *goEnc, buf []byte, window int) {
 	}
 }
 
-func (goTableModel) NewCoder(m *model) blockCoder {
-	g := &goTables[m.p.Table]
+func (GoTableModel) NewCoder(m *core.ModelState) core.BlockCoder {
+	g := &goTables[m.Params.Table]
 	c := &goCoder{m: m, g: g, enc: newGoEnc(g)}
-	initProbs(&c.cFull, &c.cMore[0], &c.cMore[1])
+	core.InitProbs(&c.cFull, &c.cMore[0], &c.cMore[1])
 	for i := range 2 {
-		initProbs(&c.cHuff[i], &c.cExact[i], &c.cHit[i])
+		core.InitProbs(&c.cHuff[i], &c.cExact[i], &c.cHit[i])
 	}
-	c.gPiece = newGamma()
-	warm(c.enc, m.f.buf, m.pos)
+	c.gPiece = core.NewGamma()
+	warm(c.enc, m.Finder.Buf, m.Pos)
 	return c
 }
 
@@ -117,7 +121,7 @@ func (goTableModel) NewCoder(m *model) blockCoder {
 // all literals (the writer's Huffman-only blocks), and codes whether it was
 // right, falling back to coding the tokens that differ.
 type goCoder struct {
-	m   *model
+	m   *core.ModelState
 	g   *goTable
 	enc *goEnc
 	hf  goHuff
@@ -125,57 +129,57 @@ type goCoder struct {
 	pred  []gzip.Token
 	pos   []int // pred's token starts
 	hbuf  []byte
-	cFull prob
+	cFull core.Prob
 	// cHuff: all literals, given the encoder's own rule; cExact: the tokens
 	// are as predicted, given whether the piece before was.
-	cHuff, cExact, cHit [2]prob
-	cMore               [2]prob
-	gPiece              *gamma
+	cHuff, cExact, cHit [2]core.Prob
+	cMore               [2]core.Prob
+	gPiece              *core.Gamma
 	prevExact, prevHit  int
 }
 
-func (c *goCoder) stored(from, to int) {
-	c.pred, _ = c.enc.block(c.m.f.buf, from, to, c.pred[:0])
+func (c *goCoder) Stored(from, to int) {
+	c.pred, _ = c.enc.block(c.m.Finder.Buf, from, to, c.pred[:0])
 }
 
 // codeBlock codes the block as pieces of the encoder's input blocks: a
 // new table's block may hold several when the encoder reuses a table.
-func (c *goCoder) codeBlock(b *blk) error {
-	m, cd := c.m, c.m.c
-	buf := m.f.buf
-	if cd.dec {
-		b.tokens = b.tokens[:0]
+func (c *goCoder) CodeBlock(b *core.Block) error {
+	m, cd := c.m, c.m.Coder
+	buf := m.Finder.Buf
+	if cd.Dec {
+		b.Tokens = b.Tokens[:0]
 	}
 	ti := 0 // next actual token
 	for first := true; ; first = false {
-		pos := m.pos
-		cd.cat = catBlock
+		pos := m.Pos
+		cd.Cat = core.CatBlock
 		// The piece's length: the encoder's block size, or what remains.
 		L := 0
-		if !cd.dec {
-			L = c.pieceLen(b.tokens[ti:])
+		if !cd.Dec {
+			L = c.pieceLen(b.Tokens[ti:])
 		}
-		if cd.bit(&c.cFull, b2i(L != c.g.BlockSize)) == 0 {
+		if cd.Bit(&c.cFull, core.B2i(L != c.g.BlockSize)) == 0 {
 			L = c.g.BlockSize
 		} else {
-			v, ok := cd.gamma(c.gPiece, uint32(L))
+			v, ok := cd.Gamma(c.gPiece, uint32(L))
 			if !ok {
-				return errSide
+				return core.ErrSide
 			}
 			L = int(v)
 		}
 		if L > len(buf)-pos {
-			return errSide
+			return core.ErrSide
 		}
 		var matched bool
 		c.pred, matched = c.enc.block(buf, pos, pos+L, c.pred[:0])
 		predHuff := !matched || len(c.pred) > L-L>>4
 		var piece []gzip.Token
-		if !cd.dec {
-			piece = b.tokens[ti : ti+c.pieceTokens(b.tokens[ti:], L)]
+		if !cd.Dec {
+			piece = b.Tokens[ti : ti+c.pieceTokens(b.Tokens[ti:], L)]
 		}
-		allLit := !cd.dec
-		if !cd.dec {
+		allLit := !cd.Dec
+		if !cd.Dec {
 			for _, t := range piece {
 				if !t.IsLiteral() {
 					allLit = false
@@ -183,52 +187,52 @@ func (c *goCoder) codeBlock(b *blk) error {
 				}
 			}
 		}
-		huff := cd.bit(&c.cHuff[b2i(predHuff)], b2i(allLit)) == 1
-		start := len(b.tokens)
+		huff := cd.Bit(&c.cHuff[core.B2i(predHuff)], core.B2i(allLit)) == 1
+		start := len(b.Tokens)
 		switch {
 		case huff:
-			if cd.dec {
+			if cd.Dec {
 				for _, ch := range buf[pos : pos+L] {
-					b.tokens = append(b.tokens, gzip.LiteralToken(ch))
+					b.Tokens = append(b.Tokens, gzip.LiteralToken(ch))
 				}
 			}
-			if cd.stats != nil {
-				cd.stats.Literals += L
+			if cd.Stats != nil {
+				cd.Stats.Literals += L
 			}
 		default:
 			if err := c.codeTokens(b, piece, pos, L); err != nil {
 				return err
 			}
 		}
-		if !cd.dec {
+		if !cd.Dec {
 			ti += len(piece)
 		}
-		m.pos = pos + L
-		m.prevMatch = 0
-		if first && b.typ == 2 && !m.fitting {
-			if cd.stats != nil {
-				cd.stats.Dynamic++
+		m.Pos = pos + L
+		m.PrevMatch = 0
+		if first && b.Typ == 2 && !m.Fitting {
+			if cd.Stats != nil {
+				cd.Stats.Dynamic++
 			}
 			toks := piece
-			if cd.dec {
-				toks = b.tokens[start:]
+			if cd.Dec {
+				toks = b.Tokens[start:]
 			}
 			var pn int
-			c.hbuf, pn = c.hf.blockHeader(c.hbuf, b.final, toks, buf[pos:pos+L], huff)
-			if err := m.codeHeaderWith(b, c.hbuf, pn); err != nil {
+			c.hbuf, pn = c.hf.blockHeader(c.hbuf, b.Final, toks, buf[pos:pos+L], huff)
+			if err := m.CodeHeaderWith(b, c.hbuf, pn); err != nil {
 				return err
 			}
 		}
-		cd.cat = catBlock
+		cd.Cat = core.CatBlock
 		more := 0
-		if !cd.dec {
-			more = b2i(ti < len(b.tokens))
+		if !cd.Dec {
+			more = core.B2i(ti < len(b.Tokens))
 		}
-		if cd.bit(&c.cMore[b2i(!first)], more) == 0 {
+		if cd.Bit(&c.cMore[core.B2i(!first)], more) == 0 {
 			return nil
 		}
 		if L == 0 {
-			return errSide
+			return core.ErrSide
 		}
 	}
 }
@@ -238,7 +242,7 @@ func (c *goCoder) codeBlock(b *blk) error {
 func (c *goCoder) pieceLen(toks []gzip.Token) int {
 	n := 0
 	for _, t := range toks {
-		l := tokenLen(t)
+		l := core.TokenLen(t)
 		if n+l > c.g.BlockSize {
 			break
 		}
@@ -251,17 +255,17 @@ func (c *goCoder) pieceLen(toks []gzip.Token) int {
 func (c *goCoder) pieceTokens(toks []gzip.Token, l int) int {
 	i := 0
 	for ; l > 0 && i < len(toks); i++ {
-		l -= tokenLen(toks[i])
+		l -= core.TokenLen(toks[i])
 	}
 	return i
 }
 
 // codeTokens codes a piece's tokens at buf[pos:pos+L], act when encoding,
 // against the predicted ones.
-func (c *goCoder) codeTokens(b *blk, act []gzip.Token, pos, L int) error {
-	cd := c.m.c
-	cd.cat = catBlock
-	exact := !cd.dec && len(act) == len(c.pred)
+func (c *goCoder) codeTokens(b *core.Block, act []gzip.Token, pos, L int) error {
+	cd := c.m.Coder
+	cd.Cat = core.CatBlock
+	exact := !cd.Dec && len(act) == len(c.pred)
 	if exact {
 		for i, t := range act {
 			if t != c.pred[i] {
@@ -270,19 +274,19 @@ func (c *goCoder) codeTokens(b *blk, act []gzip.Token, pos, L int) error {
 			}
 		}
 	}
-	if cd.bit(&c.cExact[c.prevExact], b2i(!exact)) == 0 {
+	if cd.Bit(&c.cExact[c.prevExact], core.B2i(!exact)) == 0 {
 		c.prevExact = 1
-		if cd.dec {
-			b.tokens = append(b.tokens, c.pred...)
+		if cd.Dec {
+			b.Tokens = append(b.Tokens, c.pred...)
 		}
-		if cd.stats != nil {
+		if cd.Stats != nil {
 			for _, t := range c.pred {
 				if t.IsMatch() {
-					cd.stats.Matches++
-					cd.stats.LenExact++
-					cd.stats.DistExact++
+					cd.Stats.Matches++
+					cd.Stats.LenExact++
+					cd.Stats.DistExact++
 				} else {
-					cd.stats.Literals++
+					cd.Stats.Literals++
 				}
 			}
 		}
@@ -294,7 +298,7 @@ func (c *goCoder) codeTokens(b *blk, act []gzip.Token, pos, L int) error {
 	p := pos
 	for _, t := range c.pred {
 		c.pos = append(c.pos, p)
-		p += tokenLen(t)
+		p += core.TokenLen(t)
 	}
 	j, k := 0, 0
 	end := pos + L
@@ -303,18 +307,18 @@ func (c *goCoder) codeTokens(b *blk, act []gzip.Token, pos, L int) error {
 			j++
 		}
 		var a gzip.Token
-		if !cd.dec {
+		if !cd.Dec {
 			a = act[k]
 		}
 		var tok gzip.Token
 		hit := false
 		if j < len(c.pred) && c.pos[j] == i {
-			cd.cat = catMatchDecision
-			if !cd.dec && !a.IsMatch() {
-				cd.cat = catLitDecision
+			cd.Cat = core.CatMatchDecision
+			if !cd.Dec && !a.IsMatch() {
+				cd.Cat = core.CatLitDecision
 			}
-			hit = cd.bit(&c.cHit[c.prevHit], b2i(a != c.pred[j])) == 0
-			c.prevHit = b2i(hit)
+			hit = cd.Bit(&c.cHit[c.prevHit], core.B2i(a != c.pred[j])) == 0
+			c.prevHit = core.B2i(hit)
 			if hit {
 				tok = c.pred[j]
 			}
@@ -325,20 +329,20 @@ func (c *goCoder) codeTokens(b *blk, act []gzip.Token, pos, L int) error {
 				return err
 			}
 		}
-		if cd.stats != nil && hit {
+		if cd.Stats != nil && hit {
 			if tok.IsMatch() {
-				cd.stats.Matches++
+				cd.Stats.Matches++
 			} else {
-				cd.stats.Literals++
+				cd.Stats.Literals++
 			}
 		}
-		if cd.dec {
-			b.tokens = append(b.tokens, tok)
+		if cd.Dec {
+			b.Tokens = append(b.Tokens, tok)
 		}
-		i += tokenLen(tok)
+		i += core.TokenLen(tok)
 		k++
 	}
-	if !cd.dec && k != len(act) {
+	if !cd.Dec && k != len(act) {
 		return fmt.Errorf("rankflate: piece tokens overrun")
 	}
 	return nil
@@ -348,11 +352,11 @@ func (c *goCoder) codeTokens(b *blk, act []gzip.Token, pos, L int) error {
 // predictor over the hash chains would.
 func (c *goCoder) explicit(a gzip.Token, i, end int) (gzip.Token, error) {
 	m := c.m
-	m.pos = i
-	m.catchUp()
-	tok, err := m.token(a)
-	if err == nil && i+tokenLen(tok) > end {
-		return 0, m.mismatch(i)
+	m.Pos = i
+	m.CatchUp()
+	tok, err := m.Token(a)
+	if err == nil && i+core.TokenLen(tok) > end {
+		return 0, m.Mismatch(i)
 	}
 	return tok, err
 }

@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/W-Floyd/go-rankflate/internal/core"
 )
 
 // TestPoolBounds runs many analyses and rebuilds of small streams at once
@@ -25,8 +27,8 @@ func TestPoolBounds(t *testing.T) {
 		}
 		return func() { cur.Add(-1) }
 	}
-	testParseHook = func(int, *parsed) { defer busy()(); time.Sleep(time.Millisecond) }
-	defer func() { testParseHook = func(int, *parsed) {} }()
+	core.TestParseHook = func(int, *core.Parsed) { defer busy()(); time.Sleep(time.Millisecond) }
+	defer func() { core.TestParseHook = func(int, *core.Parsed) {} }()
 	base := runtime.NumGoroutine()
 	var maxG atomic.Int64
 	stop := make(chan struct{})

@@ -1,8 +1,9 @@
-package rankflate
+package libdeflate
 
 import (
 	"slices"
 
+	"github.com/W-Floyd/go-rankflate/internal/core"
 	gzip "github.com/W-Floyd/go-rapidgzip"
 )
 
@@ -117,8 +118,8 @@ func (h *ldHeaderBuilder) header(dst []byte, final bool, toks []gzip.Token) ([]b
 			continue
 		}
 		l, d := tok.Match()
-		h.lf[257+int(lengthCode[l-3])]++
-		h.df[distCode(d)]++
+		h.lf[257+int(core.LengthCode[l-3])]++
+		h.df[core.DistCode(d)]++
 	}
 	h.lf[256]++
 	ll := h.lens[:288]
@@ -180,32 +181,32 @@ func (h *ldHeaderBuilder) header(dst []byte, final bool, toks []gzip.Token) ([]b
 	var pl [19]uint8
 	ldHuffman(pf[:], 7, pl[:], h.a[:])
 	ne := 19
-	for ne > 4 && pl[blOrder[ne-1]] == 0 {
+	for ne > 4 && pl[core.BlOrder[ne-1]] == 0 {
 		ne--
 	}
 	var bl [19]int
 	for s, l := range pl {
 		bl[s] = int(l)
 	}
-	codes := canonical(bl[:])
-	w := hdrWriter{out: dst[:0]}
-	w.bits(b2i(final)|2<<1, 3)
-	w.bits(nl-257, 5)
-	w.bits(nd-1, 5)
-	w.bits(ne-4, 4)
-	for _, s := range blOrder[:ne] {
-		w.bits(bl[s], 3)
+	codes := core.Canonical(bl[:])
+	w := core.HdrWriter{Out: dst[:0]}
+	w.Bits(core.B2i(final)|2<<1, 3)
+	w.Bits(nl-257, 5)
+	w.Bits(nd-1, 5)
+	w.Bits(ne-4, 4)
+	for _, s := range core.BlOrder[:ne] {
+		w.Bits(bl[s], 3)
 	}
 	for _, it := range items[:ni] {
-		w.bits(codes[it.sym], bl[it.sym])
+		w.Bits(codes[it.sym], bl[it.sym])
 		switch it.sym {
 		case 16:
-			w.bits(it.extra, 2)
+			w.Bits(it.extra, 2)
 		case 17:
-			w.bits(it.extra, 3)
+			w.Bits(it.extra, 3)
 		case 18:
-			w.bits(it.extra, 7)
+			w.Bits(it.extra, 7)
 		}
 	}
-	return w.out, w.n
+	return w.Out, w.N
 }

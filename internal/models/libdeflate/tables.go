@@ -1,6 +1,7 @@
-package rankflate
+package libdeflate
 
 import (
+	"github.com/W-Floyd/go-rankflate/internal/core"
 	"math"
 	"sync"
 )
@@ -22,14 +23,14 @@ func getLDTables(n, bufLen int) *ldTables {
 	pi, _ := ldTablePools.LoadOrStore(n, new(sync.Pool))
 	t, _ := pi.(*sync.Pool).Get().(*ldTables)
 	if t == nil {
-		t = &ldTables{v: make([]int32, n), next: 2 * windowSize}
+		t = &ldTables{v: make([]int32, n), next: 2 * core.WindowSize}
 	}
 	t.bias = t.next
-	if t.bias+bufLen+2*windowSize > math.MaxInt32 {
+	if t.bias+bufLen+2*core.WindowSize > math.MaxInt32 {
 		clear(t.v)
-		t.bias = 2 * windowSize
+		t.bias = 2 * core.WindowSize
 	}
-	t.next = t.bias + bufLen + 2*windowSize
+	t.next = t.bias + bufLen + 2*core.WindowSize
 	return t
 }
 

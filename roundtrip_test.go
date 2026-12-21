@@ -17,6 +17,11 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/W-Floyd/go-rankflate/internal/core"
+	"github.com/W-Floyd/go-rankflate/internal/models/gotable"
+	"github.com/W-Floyd/go-rankflate/internal/models/libdeflate"
+	"github.com/W-Floyd/go-rankflate/internal/models/zlibexact"
+	"github.com/W-Floyd/go-rankflate/internal/models/zlibng"
 	gzip "github.com/W-Floyd/go-rapidgzip"
 )
 
@@ -194,15 +199,15 @@ func roundTrip(t testing.TB, p Params, comp, want []byte, cuts []int64) int {
 		}
 		// Verify's checks: the parse written back is the rebuild, and the
 		// hop counts decode back without changing the side information.
-		pc, err := parseChunk(bytes.NewReader(comp), int64(len(comp)), start, stop, window, -1)
+		pc, err := core.ParseChunk(bytes.NewReader(comp), int64(len(comp)), start, stop, window, -1)
 		if err != nil {
 			t.Fatal(err)
 		}
 		lb := uint8(start & 7)
-		if em, err := emitParsed(pc, comp[start>>3]&(1<<lb-1), lb, rb.Len()); err != nil || !bytes.Equal(em, rb.Bytes()) {
+		if em, err := core.EmitParsed(pc, comp[start>>3]&(1<<lb-1), lb, rb.Len()); err != nil || !bytes.Equal(em, rb.Bytes()) {
 			t.Fatalf("chunk %d-%d: written back from the parse: %v", start, stop, err)
 		}
-		if again, err := encodeChunk(p, bytes.NewReader(comp), pc, start, nil, true); err != nil || !bytes.Equal(again, side) {
+		if again, err := core.EncodeChunk(p, bytes.NewReader(comp), pc, start, nil, true); err != nil || !bytes.Equal(again, side) {
 			t.Fatalf("chunk %d-%d: checked encoding: %v", start, stop, err)
 		}
 		if k+2 < len(cuts) && int64(len(out)+rb.Len()) != stop>>3 {
@@ -262,7 +267,7 @@ func TestRoundTrip(t *testing.T) {
 			}
 			// Every block a chunk of its own.
 			roundTrip(t, p, comp, s.want, starts)
-			for _, q := range []Params{{K: 1, NiceLength: 3}, {K: 7, MaxLazy: 259, GoodLength: 0, NiceLength: 258, MaxInsert: 3, TooFar: 1, MaxDist: 100}, {Model: modelGoTable}, {Model: modelGoTable, Table: 1}, {Model: modelLibdeflate, Table: 1}, {Model: modelLibdeflate, Table: 6}, {Model: modelLibdeflate, Table: 9}, {Model: modelZlibNGSlow, Table: 9}, {Model: modelZlibExact, K: 1, NiceLength: 3}, {Model: modelZlibExact, K: 7, MaxLazy: 259, NiceLength: 258, MaxInsert: 3, TooFar: 1, MaxDist: 100, Hash: 1}} {
+			for _, q := range []Params{{K: 1, NiceLength: 3}, {K: 7, MaxLazy: 259, GoodLength: 0, NiceLength: 258, MaxInsert: 3, TooFar: 1, MaxDist: 100}, {Model: gotable.ModelGoTable}, {Model: gotable.ModelGoTable, Table: 1}, {Model: libdeflate.ModelLibdeflate, Table: 1}, {Model: libdeflate.ModelLibdeflate, Table: 6}, {Model: libdeflate.ModelLibdeflate, Table: 9}, {Model: zlibng.ModelZlibNGSlow, Table: 9}, {Model: zlibexact.ModelZlibExact, K: 1, NiceLength: 3}, {Model: zlibexact.ModelZlibExact, K: 7, MaxLazy: 259, NiceLength: 258, MaxInsert: 3, TooFar: 1, MaxDist: 100, Hash: 1}} {
 				roundTrip(t, q, comp, s.want, randomCuts(r, starts, 3))
 			}
 		})
@@ -273,21 +278,21 @@ func TestRoundTrip(t *testing.T) {
 // every round, for the tests to hold them to it.
 func detectAll(t *testing.T, comp []byte) Params {
 	t.Helper()
-	pc, err := parseChunk(bytes.NewReader(comp), int64(len(comp)), 0, -1, nil, detectSample)
+	pc, err := core.ParseChunk(bytes.NewReader(comp), int64(len(comp)), 0, -1, nil, core.DetectSample)
 	if err != nil {
 		t.Fatal(err)
 	}
-	mp, mok, clean := raceModels(pc)
+	mp, mok, clean := core.RaceModels(pc)
 	if clean {
 		return mp
 	}
-	ps := candidates()
-	for _, round := range []struct{ plain, keep int }{{detectSample / 16, 8}, {detectSample / 4, 2}, {detectSample, 1}} {
-		if ps, err = rank(ps, pc.prefix(round.plain), round.keep); err != nil {
+	ps := core.Candidates()
+	for _, round := range []struct{ plain, keep int }{{core.DetectSample / 16, 8}, {core.DetectSample / 4, 2}, {core.DetectSample, 1}} {
+		if ps, err = core.Rank(ps, pc.Prefix(round.plain), round.keep); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return settle(pc, ps, 4096, 1, detectSample, mp, mok)[0]
+	return core.Settle(pc, ps, 4096, 1, core.DetectSample, mp, mok)[0]
 }
 
 // TestRebuildRejects requires errors for side information that does not
@@ -382,7 +387,7 @@ func FuzzRoundTrip(f *testing.F) {
 		cuts := randomCuts(r, starts, 1+r.IntN(6))
 		ps := []Params{ZlibParams(6, 0), ZlibParams(1, 0), {K: 1 + r.IntN(64), MaxLazy: r.IntN(260), GoodLength: r.IntN(260), NiceLength: 3 + r.IntN(256), MaxInsert: r.IntN(259), TooFar: r.IntN(5000), MaxDist: r.IntN(32769)}}
 		p := ps[r.IntN(len(ps))]
-		if !p.valid() {
+		if !p.Valid() {
 			p.MaxDist = 0
 		}
 		roundTrip(t, p, comp, want, cuts)
@@ -575,8 +580,8 @@ func TestAnalysisChecks(t *testing.T) {
 	text := testText(t, 600<<10)
 	comp := flateAt(t, text, 6)
 	defer func() {
-		testDecodeHook = func([]byte, int64) {}
-		testParseHook = func(int, *parsed) {}
+		core.TestDecodeHook = func([]byte, int64) {}
+		core.TestParseHook = func(int, *core.Parsed) {}
 	}()
 	const at = 300 << 10 // inside the second 256 KiB chunk
 	if text[at] == text[at+1] {
@@ -585,7 +590,7 @@ func TestAnalysisChecks(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		decode func(b []byte, off int64)
-		parse  func(k int, pc *parsed)
+		parse  func(k int, pc *core.Parsed)
 		want   error
 	}{
 		{name: "plain", want: ErrPlainMismatch, decode: func(b []byte, off int64) {
@@ -593,18 +598,18 @@ func TestAnalysisChecks(t *testing.T) {
 				b[i], b[i+1] = b[i+1], b[i]
 			}
 		}},
-		{name: "header", want: ErrVerify, parse: func(k int, pc *parsed) {
+		{name: "header", want: ErrVerify, parse: func(k int, pc *core.Parsed) {
 			if k == 1 {
-				pc.blocks[0].header[0] ^= 1 << 5 // HLIT
+				pc.Blocks[0].Header[0] ^= 1 << 5 // HLIT
 			}
 		}},
 	} {
-		testDecodeHook, testParseHook = func([]byte, int64) {}, func(int, *parsed) {}
+		core.TestDecodeHook, core.TestParseHook = func([]byte, int64) {}, func(int, *core.Parsed) {}
 		if c.decode != nil {
-			testDecodeHook = c.decode
+			core.TestDecodeHook = c.decode
 		}
 		if c.parse != nil {
-			testParseHook = c.parse
+			core.TestParseHook = c.parse
 		}
 		pr := new(Progress)
 		_, err := AnalyzeStream(context.Background(), bytes.NewReader(comp), int64(len(comp)), io.Discard, io.Discard,
@@ -621,18 +626,18 @@ func TestAnalysisChecks(t *testing.T) {
 // TestIndexParse requires Parse to reject indexes out of order or not
 // starting at zero.
 func TestIndexParse(t *testing.T) {
-	good := Index{Chunks: []Chunk{{0, 0, 0, 0}, {100, 40, 30, 3}}, Plain: 200, Side: 90, End: 70}
+	good := Index{Chunks: []Chunk{{Plain: 0, Side: 0, Byte: 0, LeadBits: 0}, {Plain: 100, Side: 40, Byte: 30, LeadBits: 3}}, Plain: 200, Side: 90, End: 70}
 	var x Index
 	if err := x.Parse(good.Encode()); err != nil || !reflect.DeepEqual(x, good) {
 		t.Fatalf("good index: %v %+v", err, x)
 	}
 	for name, bad := range map[string]Index{
-		"start":     {Chunks: []Chunk{{1, 0, 0, 0}}, Plain: 2, Side: 1, End: 1},
-		"lead":      {Chunks: []Chunk{{0, 0, 0, 2}}, Plain: 2, Side: 1, End: 1},
-		"side":      {Chunks: []Chunk{{0, 0, 0, 0}, {1, 0, 1, 0}}, Plain: 2, Side: 1, End: 2},
-		"byte":      {Chunks: []Chunk{{0, 0, 0, 0}, {1, 1, 0, 0}}, Plain: 2, Side: 2, End: 2},
-		"end":       {Chunks: []Chunk{{0, 0, 5, 0}}, Plain: 2, Side: 1, End: 5},
-		"emptyside": {Chunks: []Chunk{{0, 0, 0, 0}}, Plain: 2, Side: 0, End: 1},
+		"start":     {Chunks: []Chunk{{Plain: 1, Side: 0, Byte: 0, LeadBits: 0}}, Plain: 2, Side: 1, End: 1},
+		"lead":      {Chunks: []Chunk{{Plain: 0, Side: 0, Byte: 0, LeadBits: 2}}, Plain: 2, Side: 1, End: 1},
+		"side":      {Chunks: []Chunk{{Plain: 0, Side: 0, Byte: 0, LeadBits: 0}, {Plain: 1, Side: 0, Byte: 1, LeadBits: 0}}, Plain: 2, Side: 1, End: 2},
+		"byte":      {Chunks: []Chunk{{Plain: 0, Side: 0, Byte: 0, LeadBits: 0}, {Plain: 1, Side: 1, Byte: 0, LeadBits: 0}}, Plain: 2, Side: 2, End: 2},
+		"end":       {Chunks: []Chunk{{Plain: 0, Side: 0, Byte: 5, LeadBits: 0}}, Plain: 2, Side: 1, End: 5},
+		"emptyside": {Chunks: []Chunk{{Plain: 0, Side: 0, Byte: 0, LeadBits: 0}}, Plain: 2, Side: 0, End: 1},
 	} {
 		if err := x.Parse(bad.Encode()); err == nil {
 			t.Errorf("%s: parsed", name)
@@ -687,7 +692,7 @@ func TestStreamLimits(t *testing.T) {
 // leadAt returns the offset of a chunk's lead bits byte in its side
 // information.
 func leadAt(t *testing.T, side []byte) int {
-	_, rest, err := parseHeader(side)
+	_, rest, err := core.ParseHeader(side)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -828,8 +833,8 @@ func TestPriors(t *testing.T) {
 		return res, plain.Bytes(), side.Bytes()
 	}
 	fit, _, _ := analyze(gz("-6", text[:600<<10]), nil)
-	six := Prior{fit.Params, fit.Share}
-	one := Prior{ZlibParams(1, 0), 0}
+	six := Prior{Params: fit.Params, Share: fit.Share}
+	one := Prior{Params: ZlibParams(1, 0)}
 	for _, tt := range []struct {
 		name      string
 		comp      []byte
@@ -848,7 +853,7 @@ func TestPriors(t *testing.T) {
 			t.Errorf("%s: from prior %v (%v), want %v", tt.name, res.FromPrior, res.Params, tt.fromPrior)
 		}
 		// Offered for others exactly when fitted here, as the result has it.
-		if want := []Prior{{res.Params, res.Share}}; tt.fromPrior && len(fitted) != 0 || !tt.fromPrior && !slices.Equal(fitted, want) {
+		if want := []Prior{{Params: res.Params, Share: res.Share}}; tt.fromPrior && len(fitted) != 0 || !tt.fromPrior && !slices.Equal(fitted, want) {
 			t.Errorf("%s: Fitted %v, want %v", tt.name, fitted, map[bool][]Prior{false: want}[tt.fromPrior])
 		}
 		var out bytes.Buffer

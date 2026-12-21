@@ -1,4 +1,4 @@
-package rankflate
+package core
 
 import (
 	"errors"
@@ -20,34 +20,34 @@ import (
 // with the bits before startBit, up to endBit's byte, which the next chunk
 // owns; with the final block, up to the byte after the stream.
 func Analyze(p Params, r io.ReaderAt, size, startBit, endBit int64, window []byte, plain io.Writer) ([]byte, error) {
-	side, pc, err := analyze(p, r, size, startBit, endBit, window, nil)
+	side, pc, err := AnalyzeChunk(p, r, size, startBit, endBit, window, nil)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := plain.Write(pc.buf[pc.window:]); err != nil {
+	if _, err := plain.Write(pc.Buf[pc.Window:]); err != nil {
 		return nil, err
 	}
 	return side, nil
 }
 
-func analyze(p Params, r io.ReaderAt, size, startBit, endBit int64, window []byte, st *Stats) ([]byte, *parsed, error) {
-	if !p.valid() {
+func AnalyzeChunk(p Params, r io.ReaderAt, size, startBit, endBit int64, window []byte, st *Stats) ([]byte, *Parsed, error) {
+	if !p.Valid() {
 		return nil, nil, fmt.Errorf("rankflate: invalid params %v", p)
 	}
 	if startBit < 0 || startBit >= size*8 || endBit >= 0 && (endBit <= startBit || endBit > size*8) {
 		return nil, nil, fmt.Errorf("rankflate: bits %d-%d outside the stream", startBit, endBit)
 	}
-	pc, err := parseChunk(r, size, startBit, endBit, window, -1)
+	pc, err := ParseChunk(r, size, startBit, endBit, window, -1)
 	if err != nil {
 		return nil, nil, err
 	}
-	side, err := encodeChunk(p, r, pc, startBit, st, false)
+	side, err := EncodeChunk(p, r, pc, startBit, st, false)
 	return side, pc, err
 }
 
 // encodeChunk codes a parsed chunk starting at start; check decodes every
 // distance coded as a hop count back.
-func encodeChunk(p Params, r io.ReaderAt, pc *parsed, start int64, st *Stats, check bool) ([]byte, error) {
+func EncodeChunk(p Params, r io.ReaderAt, pc *Parsed, start int64, st *Stats, check bool) ([]byte, error) {
 	h := header{p: p, leadBits: uint8(start & 7)}
 	if h.leadBits > 0 {
 		var b [1]byte
@@ -60,7 +60,7 @@ func encodeChunk(p Params, r io.ReaderAt, pc *parsed, start int64, st *Stats, ch
 	if h.crc, err = sourceCRC(r, start>>3, pc.ownedEnd()); err != nil {
 		return nil, err
 	}
-	h.plainCRC = crc32.Checksum(pc.buf[pc.window:], castagnoli)
+	h.plainCRC = crc32.Checksum(pc.Buf[pc.Window:], castagnoli)
 	payload, err := encode(p, pc, st, false, check)
 	if err != nil {
 		return nil, err
@@ -94,7 +94,7 @@ func sourceCRC(r io.ReaderAt, first, last int64) (uint32, error) {
 // error, never wrong bytes reported as right; on an error, what was written
 // is garbage.
 func Rebuild(p Params, side, plain, window []byte, w io.Writer) error {
-	h, _, err := parseHeader(side)
+	h, _, err := ParseHeader(side)
 	if err != nil {
 		return err
 	}
@@ -108,18 +108,18 @@ func Rebuild(p Params, side, plain, window []byte, w io.Writer) error {
 // rebuild is Rebuild with the parameters from the side information; it
 // returns them.
 func rebuild(side, plain, window []byte, w io.Writer) (Params, error) {
-	h, payload, err := parseHeader(side)
+	h, payload, err := ParseHeader(side)
 	if err != nil {
 		return h.p, err
 	}
 	p := h.p
-	if !p.valid() {
+	if !p.Valid() {
 		return p, fmt.Errorf("rankflate: invalid params %v", p)
 	}
 	if crc32.Checksum(plain, castagnoli) != h.plainCRC {
 		return p, errPlainText
 	}
-	window = window[len(window)-min(len(window), windowSize):]
+	window = window[len(window)-min(len(window), WindowSize):]
 	buf := make([]byte, len(window)+len(plain))
 	copy(buf, window)
 	copy(buf[len(window):], plain)
@@ -127,9 +127,9 @@ func rebuild(side, plain, window []byte, w io.Writer) (Params, error) {
 	c := newDecoder(payload)
 	m := newModel(p, c, buf, len(window))
 	defer m.release()
-	nb, ok := c.gamma(m.gCount, 0)
+	nb, ok := c.Gamma(m.gCount, 0)
 	if !ok || uint64(nb) > uint64(len(plain))+uint64(len(payload))*4096+16 {
-		return p, errSide
+		return p, ErrSide
 	}
 	out := make([]byte, 0, 1<<16)
 	bw := gzip.NewBitWriter(out, h.lead, uint(h.leadBits))
@@ -150,27 +150,27 @@ func rebuild(side, plain, window []byte, w io.Writer) (Params, error) {
 		bw = gzip.NewBitWriter(full[:0], v, n)
 		return nil
 	}
-	var b blk
+	var b Block
 	var hdr [1]byte
 	toks := make([]gzip.Token, 0, 1<<14)
 	final := false
 	for range nb {
 		if final {
-			return p, errSide
+			return p, ErrSide
 		}
 		_, n := bw.Pending()
-		b.tokens = toks[:0]
-		start := m.pos
+		b.Tokens = toks[:0]
+		start := m.Pos
 		if err := m.codeBlock(&b, uint8(-(n+3))&7); err != nil {
 			return p, err
 		}
 		if c.overrun() {
-			return p, errSide
+			return p, ErrSide
 		}
-		toks = b.tokens
-		final = b.final
-		if err := emitBlk(bw, &b, buf[start:m.pos], &hdr); err != nil {
-			return p, errSide
+		toks = b.Tokens
+		final = b.Final
+		if err := emitBlk(bw, &b, buf[start:m.Pos], &hdr); err != nil {
+			return p, ErrSide
 		}
 		if err := flush(false); err != nil {
 			return p, err
@@ -182,8 +182,8 @@ func rebuild(side, plain, window []byte, w io.Writer) (Params, error) {
 			bw.WriteBits(uint64(m.codeTrailing(0, tb)), uint(tb))
 		}
 	}
-	if m.pos != len(buf) || c.overrun() {
-		return p, errSide
+	if m.Pos != len(buf) || c.overrun() {
+		return p, ErrSide
 	}
 	// The partial last byte, if any, is the next chunk's.
 	if err := flush(true); err != nil {
@@ -198,48 +198,48 @@ func rebuild(side, plain, window []byte, w io.Writer) (Params, error) {
 // emitBlk writes block b, whose plain text is plain. hdr holds the 3
 // header bits of a block that has no header of its own: b's, written in
 // place, would alias.
-func emitBlk(bw *gzip.BitWriter, b *blk, plain []byte, hdr *[1]byte) error {
+func emitBlk(bw *gzip.BitWriter, b *Block, plain []byte, hdr *[1]byte) error {
 	_, n := bw.Pending()
-	hb := byte(b2i(b.final)) | b.typ<<1
+	hb := byte(B2i(b.Final)) | b.Typ<<1
 	hdr[0] = hb
-	gb := gzip.Block{Final: b.final, Type: b.typ, Header: hdr[:], HeaderBits: 3}
-	switch b.typ {
+	gb := gzip.Block{Final: b.Final, Type: b.Typ, Header: hdr[:], HeaderBits: 3}
+	switch b.Typ {
 	case 0:
-		gb.Pad, gb.PadBits, gb.Len = b.pad, uint8(-(n+3))&7, b.len
+		gb.Pad, gb.PadBits, gb.Len = b.pad, uint8(-(n+3))&7, b.Len
 	case 2:
-		b.header[0] = b.header[0]&^7 | hb
-		gb.Header, gb.HeaderBits = b.header, b.headerBits
+		b.Header[0] = b.Header[0]&^7 | hb
+		gb.Header, gb.HeaderBits = b.Header, b.headerBits
 	}
-	if b.typ != 0 {
-		gb.Tokens = append(b.tokens, gzip.EndOfBlock)
+	if b.Typ != 0 {
+		gb.Tokens = append(b.Tokens, gzip.EndOfBlock)
 	}
 	return gzip.EmitBlock(bw, &gb, plain)
 }
 
 // emitParsed writes a parsed chunk's blocks back: the bytes it owns, about
 // size, given its lead bits.
-func emitParsed(pc *parsed, lead, leadBits uint8, size int) ([]byte, error) {
+func EmitParsed(pc *Parsed, lead, leadBits uint8, size int) ([]byte, error) {
 	bw := gzip.NewBitWriter(make([]byte, 0, size+8), lead, uint(leadBits))
 	var hdr [1]byte
 	var toks []gzip.Token
-	pos := pc.window
-	for k := range pc.blocks {
-		b := pc.blocks[k]
-		n := b.plainLen()
-		if pos+n > len(pc.buf) {
+	pos := pc.Window
+	for k := range pc.Blocks {
+		b := pc.Blocks[k]
+		n := b.PlainLen()
+		if pos+n > len(pc.Buf) {
 			return nil, fmt.Errorf("rankflate: block %d overruns the plain text", k)
 		}
-		toks = b.expand(toks[:0], pc.buf[pos:pos+n])
-		b.tokens = toks
-		if err := emitBlk(bw, &b, pc.buf[pos:pos+n], &hdr); err != nil {
+		toks = b.Expand(toks[:0], pc.Buf[pos:pos+n])
+		b.Tokens = toks
+		if err := emitBlk(bw, &b, pc.Buf[pos:pos+n], &hdr); err != nil {
 			return nil, err
 		}
 		pos += n
 	}
-	if pos != len(pc.buf) {
-		return nil, fmt.Errorf("rankflate: blocks hold %d bytes of plain text, not %d", pos-pc.window, len(pc.buf)-pc.window)
+	if pos != len(pc.Buf) {
+		return nil, fmt.Errorf("rankflate: blocks hold %d bytes of plain text, not %d", pos-pc.Window, len(pc.Buf)-pc.Window)
 	}
-	if n := len(pc.blocks); n > 0 && pc.blocks[n-1].final && pc.tbits > 0 {
+	if n := len(pc.Blocks); n > 0 && pc.Blocks[n-1].Final && pc.tbits > 0 {
 		bw.WriteBits(uint64(pc.trailing), uint(pc.tbits))
 	}
 	out := bw.Bytes()
@@ -255,29 +255,29 @@ var errPlainText = errors.New("rankflate: plain text is not the chunk's")
 
 // encode codes a parsed chunk's blocks; fitting skips the headers, which
 // cost the same whatever the parameters; check is model.check.
-func encode(p Params, pc *parsed, st *Stats, fitting, check bool) ([]byte, error) {
+func encode(p Params, pc *Parsed, st *Stats, fitting, check bool) ([]byte, error) {
 	c := newEncoder(nil, st)
-	m := newModel(p, c, pc.buf, pc.window)
+	m := newModel(p, c, pc.Buf, pc.Window)
 	defer m.release()
-	m.fitting, m.check = fitting, check
-	c.cat = catBlock
-	c.gamma(m.gCount, uint32(len(pc.blocks)))
-	pos := pc.window
+	m.Fitting, m.check = fitting, check
+	c.Cat = CatBlock
+	c.Gamma(m.gCount, uint32(len(pc.Blocks)))
+	pos := pc.Window
 	var toks []gzip.Token
-	for k := range pc.blocks {
-		b := pc.blocks[k]
-		n := b.plainLen()
-		if pos+n > len(pc.buf) {
+	for k := range pc.Blocks {
+		b := pc.Blocks[k]
+		n := b.PlainLen()
+		if pos+n > len(pc.Buf) {
 			return nil, fmt.Errorf("rankflate: block %d overruns the plain text", k)
 		}
-		toks = b.expand(toks[:0], pc.buf[pos:pos+n])
-		b.tokens = toks
+		toks = b.Expand(toks[:0], pc.Buf[pos:pos+n])
+		b.Tokens = toks
 		if err := m.codeBlock(&b, b.padBits); err != nil {
 			return nil, err
 		}
 		pos += n
 	}
-	if n := len(pc.blocks); n > 0 && pc.blocks[n-1].final {
+	if n := len(pc.Blocks); n > 0 && pc.Blocks[n-1].Final {
 		m.codeTrailing(pc.trailing, pc.tbits)
 	}
 	return c.finish(), nil

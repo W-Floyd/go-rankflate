@@ -1,4 +1,4 @@
-package rankflate
+package core
 
 import (
 	"encoding/binary"
@@ -43,7 +43,7 @@ func appendHeader(dst []byte, h header) []byte {
 	p := h.p
 	dst = append(dst, Version)
 	if p.Model == 0 {
-		for _, v := range p.zlibFields() {
+		for _, v := range p.ZlibFields() {
 			dst = binary.AppendUvarint(dst, uint64(v))
 		}
 	} else {
@@ -59,9 +59,9 @@ func appendHeader(dst []byte, h header) []byte {
 	return binary.LittleEndian.AppendUint32(dst, h.plainCRC)
 }
 
-func parseHeader(side []byte) (h header, rest []byte, err error) {
+func ParseHeader(side []byte) (h header, rest []byte, err error) {
 	if len(side) == 0 {
-		return h, nil, errSide
+		return h, nil, ErrSide
 	}
 	if side[0] != Version {
 		return h, nil, fmt.Errorf("rankflate: side information version %d, want %d", side[0], Version)
@@ -77,7 +77,7 @@ func parseHeader(side []byte) (h header, rest []byte, err error) {
 	}
 	k, ok := next()
 	if !ok {
-		return h, nil, errSide
+		return h, nil, ErrSide
 	}
 	if k == 0 {
 		// K is never 0 in the zlib family: 0 escapes to a model and its variant.
@@ -86,12 +86,12 @@ func parseHeader(side []byte) (h header, rest []byte, err error) {
 			t, ok = next()
 		}
 		if !ok || m == 0 {
-			return h, nil, errSide
+			return h, nil, ErrSide
 		}
 		h.p = Params{Model: m, Table: t}
 		if c, isCodec := modelByID(m).(ParamCodec); isCodec {
 			if h.p, ok = c.ParseParams(h.p, next); !ok {
-				return h, nil, errSide
+				return h, nil, ErrSide
 			}
 		}
 	} else {
@@ -102,12 +102,12 @@ func parseHeader(side []byte) (h header, rest []byte, err error) {
 			vals = append(vals, v)
 		}
 		if !ok {
-			return h, nil, errSide
+			return h, nil, ErrSide
 		}
-		h.p = Params{}.withZlibFields(vals)
+		h.p = Params{}.WithZlibFields(vals)
 	}
 	if len(side) < 10 || side[0] > 7 || side[1]>>side[0] != 0 {
-		return h, nil, errSide
+		return h, nil, ErrSide
 	}
 	h.leadBits, h.lead = side[0], side[1]
 	h.crc, h.plainCRC = binary.LittleEndian.Uint32(side[2:]), binary.LittleEndian.Uint32(side[6:])

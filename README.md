@@ -106,7 +106,8 @@ prediction, else by how many of its first tokens are, the rest coded as
 above. Model 0 pays a fraction of a bit per token; a block of a zlib,
 gzip, pigz or zlib-ng stream mostly costs one bit. It also never predicts
 a match at the stream's first byte, which zlib's window cannot hold. `Params.Model` selects another
-predictor family, registered in models.go (`Model`: an ID frozen in each
+predictor family, a package under internal/models registering itself with
+internal/core from init (`Model`: an ID frozen in each
 chunk's header, a recognizer, a block coder). `Detect` first replays the
 start of the stream through each recognizer: a clean hit is taken without
 the zlib family's search, a near one races it on the sample.

@@ -1,9 +1,10 @@
-package rankflate
+package gotable
 
 import (
 	"math"
 	"slices"
 
+	"github.com/W-Floyd/go-rankflate/internal/core"
 	gzip "github.com/W-Floyd/go-rapidgzip"
 )
 
@@ -19,7 +20,7 @@ type goLevel struct {
 
 type goHuff struct {
 	bitCount  [17]int32
-	freqcache [lCodes + 1]goNode
+	freqcache [core.LCodes + 1]goNode
 }
 
 // lengths sets lens[i] to the length of symbol i's code for freq, limited
@@ -130,7 +131,7 @@ func (h *goHuff) bitCounts(list []goNode, maxBits int32) []int32 {
 
 // goCodegen is the writer's run-length coding of the code lengths: symbols
 // with their extra bits, and the frequencies of the code length symbols.
-func goCodegen(lens []int, freq *[blCodes]uint16, out [][2]uint8) [][2]uint8 {
+func goCodegen(lens []int, freq *[core.BlCodes]uint16, out [][2]uint8) [][2]uint8 {
 	clear(freq[:])
 	out = out[:0]
 	size := lens[0]
@@ -186,43 +187,43 @@ func goCodegen(lens []int, freq *[blCodes]uint16, out [][2]uint8) [][2]uint8 {
 func (h *goHuff) header(dst []byte, final bool, litLens, offLens []int) ([]byte, int) {
 	lens := make([]int, 0, len(litLens)+len(offLens))
 	lens = append(append(lens, litLens...), offLens...)
-	var cf [blCodes]uint16
+	var cf [core.BlCodes]uint16
 	cg := goCodegen(lens, &cf, nil)
-	var bl [blCodes]int
+	var bl [core.BlCodes]int
 	h.lengths(cf[:], 7, bl[:])
-	nc := blCodes
-	for nc > 4 && cf[blOrder[nc-1]] == 0 {
+	nc := core.BlCodes
+	for nc > 4 && cf[core.BlOrder[nc-1]] == 0 {
 		nc--
 	}
-	codes := canonical(bl[:])
-	w := hdrWriter{out: dst[:0]}
-	w.bits(b2i(final)|2<<1, 3)
-	w.bits(len(litLens)-257, 5)
-	w.bits(len(offLens)-1, 5)
-	w.bits(nc-4, 4)
-	for _, s := range blOrder[:nc] {
-		w.bits(bl[s], 3)
+	codes := core.Canonical(bl[:])
+	w := core.HdrWriter{Out: dst[:0]}
+	w.Bits(core.B2i(final)|2<<1, 3)
+	w.Bits(len(litLens)-257, 5)
+	w.Bits(len(offLens)-1, 5)
+	w.Bits(nc-4, 4)
+	for _, s := range core.BlOrder[:nc] {
+		w.Bits(bl[s], 3)
 	}
 	for _, e := range cg {
 		sym := int(e[0])
-		w.bits(codes[sym], bl[sym])
+		w.Bits(codes[sym], bl[sym])
 		switch sym {
 		case 16:
-			w.bits(int(e[1]), 2)
+			w.Bits(int(e[1]), 2)
 		case 17:
-			w.bits(int(e[1]), 3)
+			w.Bits(int(e[1]), 3)
 		case 18:
-			w.bits(int(e[1]), 7)
+			w.Bits(int(e[1]), 7)
 		}
 	}
-	return w.out, w.n
+	return w.Out, w.N
 }
 
 // goBlockHeader predicts the header of a block written with a new table
 // from toks, or from the literals of plain when toks is nil (the writer's
 // Huffman-only blocks).
 func (h *goHuff) blockHeader(dst []byte, final bool, toks []gzip.Token, plain []byte, huffOnly bool) ([]byte, int) {
-	var lf [lCodes + 3]uint16
+	var lf [core.LCodes + 3]uint16
 	var df [32]uint16
 	if huffOnly {
 		for _, c := range plain {
@@ -235,9 +236,9 @@ func (h *goHuff) blockHeader(dst []byte, final bool, toks []gzip.Token, plain []
 				continue
 			}
 			l, d := tok.Match()
-			s := 257 + int(lengthCode[l-3])
+			s := 257 + int(core.LengthCode[l-3])
 			lf[s]++
-			df[distCode(d)]++
+			df[core.DistCode(d)]++
 		}
 	}
 	lf[256] = 1
@@ -245,13 +246,13 @@ func (h *goHuff) blockHeader(dst []byte, final bool, toks []gzip.Token, plain []
 	for lf[nl-1] == 0 {
 		nl--
 	}
-	var ll [lCodes + 3]int
-	h.lengths(lf[:lCodes], 15, ll[:lCodes])
+	var ll [core.LCodes + 3]int
+	h.lengths(lf[:core.LCodes], 15, ll[:core.LCodes])
 	var dl [32]int
 	no := 1
 	if huffOnly {
 		df[0] = 1
-		h.lengths(df[:dCodes], 15, dl[:dCodes])
+		h.lengths(df[:core.DCodes], 15, dl[:core.DCodes])
 	} else {
 		no = len(df)
 		for no > 0 && df[no-1] == 0 {
@@ -260,7 +261,7 @@ func (h *goHuff) blockHeader(dst []byte, final bool, toks []gzip.Token, plain []
 		if no == 0 {
 			df[0], no = 1, 1
 		}
-		h.lengths(df[:dCodes], 15, dl[:dCodes])
+		h.lengths(df[:core.DCodes], 15, dl[:core.DCodes])
 	}
 	if huffOnly {
 		nl = 257

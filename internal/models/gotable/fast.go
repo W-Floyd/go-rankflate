@@ -1,9 +1,9 @@
-package rankflate
+package gotable
 
 import (
-	"encoding/binary"
 	"math/bits"
 
+	"github.com/W-Floyd/go-rankflate/internal/core"
 	gzip "github.com/W-Floyd/go-rapidgzip"
 )
 
@@ -39,9 +39,6 @@ func (g *goTable) hash(u uint64) uint32 {
 	return uint32(((u << (64 - 8*uint(g.Bytes))) * g.multiplier) >> (64 - g.TableBits))
 }
 
-func le32(b []byte, i int) uint32 { return binary.LittleEndian.Uint32(b[i:]) }
-func le64(b []byte, i int) uint64 { return binary.LittleEndian.Uint64(b[i:]) }
-
 // goEnc is a table-family encoder's state: entries are positions in buf
 // plus one, zero for none.
 type goEnc struct {
@@ -63,7 +60,7 @@ func newGoEnc(g *goTable) *goEnc {
 func matchRun(buf []byte, s, t, end int) int {
 	n := 0
 	for end-s-n >= 8 {
-		d := le64(buf, s+n) ^ le64(buf, t+n)
+		d := core.Le64(buf, s+n) ^ core.Le64(buf, t+n)
 		if d != 0 {
 			return n + bits.TrailingZeros64(d)>>3
 		}
@@ -104,7 +101,7 @@ func (e *goEnc) blockNew(buf []byte, start, end int, dst []gzip.Token) ([]gzip.T
 	sLimit := end - inputMargin
 	s := start
 	nextEmit := start
-	cv := le64(buf, s)
+	cv := core.Le64(buf, s)
 	var matched bool
 	pos := func(p int) int32 { return int32(p + 1) }
 	for {
@@ -118,11 +115,11 @@ func (e *goEnc) blockNew(buf []byte, start, end int, dst []gzip.Token) ([]gzip.T
 			if nextS > sLimit {
 				goto emitRemainder
 			}
-			now := le64(buf, nextS)
+			now := core.Le64(buf, nextS)
 			e.table[nextHash] = pos(s)
 			nextHash = g.hash(now)
 			t = int(candidate) - 1
-			if candidate != 0 && s-t < maxOff && uint32(cv) == le32(buf, t) {
+			if candidate != 0 && s-t < maxOff && uint32(cv) == core.Le32(buf, t) {
 				e.table[nextHash] = pos(nextS)
 				break
 			}
@@ -133,7 +130,7 @@ func (e *goEnc) blockNew(buf []byte, start, end int, dst []gzip.Token) ([]gzip.T
 			now >>= 8
 			e.table[nextHash] = pos(s)
 			t = int(candidate) - 1
-			if candidate != 0 && s-t < maxOff && uint32(cv) == le32(buf, t) {
+			if candidate != 0 && s-t < maxOff && uint32(cv) == core.Le32(buf, t) {
 				e.table[nextHash] = pos(nextS)
 				break
 			}
@@ -171,11 +168,11 @@ func (e *goEnc) blockNew(buf []byte, start, end int, dst []gzip.Token) ([]gzip.T
 			}
 			if s >= sLimit {
 				if s+l+8 < end {
-					e.table[g.hash(le64(buf, s))] = pos(s)
+					e.table[g.hash(core.Le64(buf, s))] = pos(s)
 				}
 				goto emitRemainder
 			}
-			x := le64(buf, s-2)
+			x := core.Le64(buf, s-2)
 			o := s - 2
 			e.table[g.hash(x)] = pos(o)
 			x >>= 16
@@ -183,7 +180,7 @@ func (e *goEnc) blockNew(buf []byte, start, end int, dst []gzip.Token) ([]gzip.T
 			candidate = e.table[currHash]
 			e.table[currHash] = pos(o + 2)
 			t = int(candidate) - 1
-			if candidate == 0 || s-t > maxOff || uint32(x) != le32(buf, t) {
+			if candidate == 0 || s-t > maxOff || uint32(x) != core.Le32(buf, t) {
 				cv = x >> 8
 				s++
 				break
@@ -212,7 +209,7 @@ func (e *goEnc) blockOld(buf []byte, start, end int, dst []gzip.Token) ([]gzip.T
 	sLimit := end - inputMargin
 	nextEmit := start
 	s := start
-	cv := le32(buf, s)
+	cv := core.Le32(buf, s)
 	nextHash := g.hash(uint64(cv))
 	matched := false
 	for {
@@ -229,7 +226,7 @@ func (e *goEnc) blockOld(buf []byte, start, end int, dst []gzip.Token) ([]gzip.T
 				goto emitRemainder
 			}
 			cand, candVal = e.table[nextHash], e.val[nextHash]
-			now := le32(buf, nextS)
+			now := core.Le32(buf, nextS)
 			e.table[nextHash], e.val[nextHash] = int32(s+1), cv
 			nextHash = g.hash(uint64(now))
 			if cand == 0 || s-(int(cand)-1) > g.MaxOffset || cv != candVal {
@@ -243,7 +240,7 @@ func (e *goEnc) blockOld(buf []byte, start, end int, dst []gzip.Token) ([]gzip.T
 			s += 4
 			t := int(cand) - 1 + 4
 			// The match may not run past the block or 258 bytes in all.
-			lim := min(end, s+maxMatch-4)
+			lim := min(end, s+core.MaxMatch-4)
 			l := matchRun(buf, s, t, lim)
 			dst = append(dst, gzip.MatchToken(l+4, s-t))
 			matched = true
@@ -252,7 +249,7 @@ func (e *goEnc) blockOld(buf []byte, start, end int, dst []gzip.Token) ([]gzip.T
 			if s >= sLimit {
 				goto emitRemainder
 			}
-			x := le64(buf, s-1)
+			x := core.Le64(buf, s-1)
 			e.table[g.hash(uint64(uint32(x)))], e.val[g.hash(uint64(uint32(x)))] = int32(s-1+1), uint32(x)
 			x >>= 8
 			ch := g.hash(uint64(uint32(x)))

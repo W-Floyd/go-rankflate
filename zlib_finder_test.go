@@ -3,6 +3,8 @@ package rankflate
 import (
 	"bytes"
 	"testing"
+
+	"github.com/W-Floyd/go-rankflate/internal/core"
 )
 
 // FuzzHops requires nth to give back every distance hops numbers, the one
@@ -18,24 +20,24 @@ func FuzzHops(f *testing.F) {
 		if len(buf) > 4<<10 {
 			buf = buf[:4<<10]
 		}
-		maxDist := minMatch + int(md)%(windowSize-minMatch+1)
-		fd := newFinder(buf, maxDist, ng)
+		maxDist := core.MinMatch + int(md)%(core.WindowSize-core.MinMatch+1)
+		fd := core.NewFinder(buf, maxDist, ng)
 		for i := range buf {
 			for _, l := range []int{3, 4, 7, 32} {
 				if i+l > len(buf) {
 					continue
 				}
 				skip := 0
-				for d := 1; d <= min(i, windowSize); d++ {
-					if matchLen(buf, i-d, i, l) != l {
+				for d := 1; d <= min(i, core.WindowSize); d++ {
+					if core.MatchLen(buf, i-d, i, l) != l {
 						continue
 					}
 					for _, s := range []int{0, skip} {
-						h, ok := fd.hops(i, l, s, d)
+						h, ok := fd.Hops(i, l, s, d)
 						if !ok {
 							continue
 						}
-						if got, ok := fd.nth(i, l, s, h); !ok || got != d {
+						if got, ok := fd.Nth(i, l, s, h); !ok || got != d {
 							t.Fatalf("i %d length %d skip %d: distance %d is hop %d, which gives %d", i, l, s, d, h, got)
 						}
 					}
@@ -45,7 +47,7 @@ func FuzzHops(f *testing.F) {
 			// Leave out runs of positions, as MaxInsert does inside long
 			// matches.
 			if gaps == 0 || i%16 >= int(gaps%16) {
-				fd.insert(i)
+				fd.Insert(i)
 			}
 		}
 	})

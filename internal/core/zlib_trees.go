@@ -1,4 +1,4 @@
-package rankflate
+package core
 
 import (
 	gzip "github.com/W-Floyd/go-rapidgzip"
@@ -8,16 +8,16 @@ import (
 // from its token counts.
 
 const (
-	lCodes   = 286
-	dCodes   = 30
-	blCodes  = 19
-	heapSize = 2*lCodes + 1
+	LCodes   = 286
+	DCodes   = 30
+	BlCodes  = 19
+	heapSize = 2*LCodes + 1
 )
 
-var blOrder = [blCodes]int{16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15}
+var BlOrder = [BlCodes]int{16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15}
 
 // lengthCode[l-3] is the length symbol less 257; distCode is distSym.
-var lengthCode [256]uint8
+var LengthCode [256]uint8
 
 func init() {
 	base := []int{3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227}
@@ -27,13 +27,13 @@ func init() {
 			end = base[code+1]
 		}
 		for l := b; l < end && l < 258; l++ {
-			lengthCode[l-3] = uint8(code)
+			LengthCode[l-3] = uint8(code)
 		}
 	}
-	lengthCode[258-3] = 28
+	LengthCode[258-3] = 28
 }
 
-func distCode(d int) int {
+func DistCode(d int) int {
 	x := d - 1
 	if x < 4 {
 		return x
@@ -235,84 +235,84 @@ func rle(lens []int, maxCode int, fn func(sym, extra int)) {
 	}
 }
 
-type hdrWriter struct {
-	out []byte
-	n   int
+type HdrWriter struct {
+	Out []byte
+	N   int
 }
 
-func (w *hdrWriter) bits(v, n int) {
+func (w *HdrWriter) Bits(v, n int) {
 	for j := range n {
-		if w.n>>3 == len(w.out) {
-			w.out = append(w.out, 0)
+		if w.N>>3 == len(w.Out) {
+			w.Out = append(w.Out, 0)
 		}
-		w.out[w.n>>3] |= byte(v>>j&1) << (w.n & 7)
-		w.n++
+		w.Out[w.N>>3] |= byte(v>>j&1) << (w.N & 7)
+		w.N++
 	}
 }
 
 // zlibHeader predicts a dynamic block's header from its tokens, appending
 // its bits to dst; it returns them and their count.
 func (t *treeBuilder) zlibHeader(dst []byte, final bool, toks []gzip.Token) ([]byte, int) {
-	var lf [lCodes]int
-	var df [dCodes]int
+	var lf [LCodes]int
+	var df [DCodes]int
 	for _, tok := range toks {
 		if tok.IsLiteral() {
 			lf[tok.Literal()]++
 			continue
 		}
 		l, d := tok.Match()
-		s := 257 + int(lengthCode[l-3])
+		s := 257 + int(LengthCode[l-3])
 		if tok.Long258() {
 			s = 284
 		}
 		lf[s]++
-		df[distCode(d)]++
+		df[DistCode(d)]++
 	}
 	lf[256] = 1
-	var ll [lCodes]int
-	var dl [dCodes]int
+	var ll [LCodes]int
+	var dl [DCodes]int
 	lmax := t.build(lf[:], 15, ll[:])
 	dmax := t.build(df[:], 15, dl[:])
-	var bf [blCodes]int
+	var bf [BlCodes]int
 	count := func(sym, _ int) { bf[sym]++ }
 	rle(ll[:], lmax, count)
 	rle(dl[:], dmax, count)
-	var bl [blCodes]int
+	var bl [BlCodes]int
 	t.build(bf[:], 7, bl[:])
-	maxBl := blCodes - 1
+	maxBl := BlCodes - 1
 	for ; maxBl >= 3; maxBl-- {
-		if bl[blOrder[maxBl]] != 0 {
+		if bl[BlOrder[maxBl]] != 0 {
 			break
 		}
 	}
-	codes := canonical(bl[:])
-	w := hdrWriter{out: dst[:0]}
-	w.bits(b2i(final)|2<<1, 3)
-	w.bits(lmax+1-257, 5)
-	w.bits(dmax+1-1, 5)
-	w.bits(maxBl+1-4, 4)
-	for _, s := range blOrder[:maxBl+1] {
-		w.bits(bl[s], 3)
+	codes := Canonical(bl[:])
+	w := HdrWriter{Out: dst[:0]}
+	w.Bits(B2i(final)|2<<1, 3)
+	w.Bits(lmax+1-257, 5)
+	w.Bits(dmax+1-1, 5)
+	w.Bits(maxBl+1-4, 4)
+	for _, s := range BlOrder[:maxBl+1] {
+		w.Bits(bl[s], 3)
 	}
 	send := func(sym, extra int) {
-		w.bits(codes[sym], bl[sym])
+		w.Bits(codes[sym], bl[sym])
 		switch sym {
 		case 16:
-			w.bits(extra, 2)
+			w.Bits(extra, 2)
 		case 17:
-			w.bits(extra, 3)
+			w.Bits(extra, 3)
 		case 18:
-			w.bits(extra, 7)
+			w.Bits(extra, 7)
 		}
 	}
 	rle(ll[:], lmax, send)
 	rle(dl[:], dmax, send)
-	return w.out, w.n
+	return w.Out, w.N
 }
 
 // canonical returns RFC 1951 codes for lengths, bit-reversed for writing
 // LSB first.
-func canonical(lens []int) []int {
+func Canonical(lens []int) []int {
 	var count, next [16]int
 	for _, l := range lens {
 		count[l]++

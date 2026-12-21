@@ -1,44 +1,50 @@
-package rankflate
+// Package zlibng is model 3: zlib-ng's level 9 (deflate_slow over
+// longest_match_slow).
+package zlibng
+
+import "github.com/W-Floyd/go-rankflate/internal/core"
 
 // zlibNGSlowModel is zlib-ng's deflate_slow above a max_chain of 1024
 // (its level 9, deflate.c and match_tpl.h, v2.3): zlib's lazy evaluation
 // and hash, without TOO_FAR, over longest_match_slow. Params.Table is the
 // level. A block that is the replay's costs one bit.
-type zlibNGSlowModel struct{}
+type ZlibNGSlowModel struct{}
+
+func init() { core.Register(ZlibNGSlowModel{}) }
 
 // modelZlibNGSlow is zlibNGSlowModel's ID.
-const modelZlibNGSlow = 3
+const ModelZlibNGSlow = 3
 
-func (zlibNGSlowModel) ID() int      { return modelZlibNGSlow }
-func (zlibNGSlowModel) Name() string { return "zlib-ng-slow" }
+func (ZlibNGSlowModel) ID() int      { return ModelZlibNGSlow }
+func (ZlibNGSlowModel) Name() string { return "zlib-ng-slow" }
 
-func (zlibNGSlowModel) Valid(p Params) bool {
-	return p == Params{Model: modelZlibNGSlow, Table: 9}
+func (ZlibNGSlowModel) Valid(p core.Params) bool {
+	return p == core.Params{Model: ModelZlibNGSlow, Table: 9}
 }
 
 // zlibNGSlowParams are the zlib-family parameters it searches with.
-func zlibNGSlowParams(level int) Params {
-	p := ZlibParams(level, 0)
+func zlibNGSlowParams(level int) core.Params {
+	p := core.ZlibParams(level, 0)
 	p.TooFar = 0
 	return p
 }
 
-func (zlibNGSlowModel) PredictorParams(p Params) Params { return zlibNGSlowParams(p.Table) }
+func (ZlibNGSlowModel) PredictorParams(p core.Params) core.Params { return zlibNGSlowParams(p.Table) }
 
-func (zlibNGSlowModel) NewCoder(m *model) blockCoder {
-	m.searchFn, m.exact, m.f.skipZero = bestSlow, true, true
-	return zlibCoder{m}
+func (ZlibNGSlowModel) NewCoder(m *core.ModelState) core.BlockCoder {
+	m.SearchFn, m.Exact, m.Finder.SkipZero = bestSlow, true, true
+	return core.ZlibCoder{M: m}
 }
 
 // Rival: it does not recognize streams, the slow search costing too much
 // to replay on every one; it races the zlib family's fit when that is the
 // level it applies to, unless maxK caps the search.
-func (zlibNGSlowModel) Rival(p Params, maxK int) (Params, bool) {
-	q := ZlibParams(9, 0)
+func (ZlibNGSlowModel) Rival(p core.Params, maxK int) (core.Params, bool) {
+	q := core.ZlibParams(9, 0)
 	if p.Model != 0 || p.K != q.K || p.MaxLazy != q.MaxLazy || p.GoodLength != q.GoodLength || p.NiceLength != q.NiceLength || maxK < q.K {
-		return Params{}, false
+		return core.Params{}, false
 	}
-	return Params{Model: modelZlibNGSlow, Table: 9}, true
+	return core.Params{Model: ModelZlibNGSlow, Table: 9}, true
 }
 
 // bestSlow is zlib-ng's longest_match_slow (after fast_zlib), which it
@@ -46,29 +52,29 @@ func (zlibNGSlowModel) Rival(p Params, maxK int) (Params, bool) {
 // (or 2), the first found of equals, k chain entries at most. It walks the
 // chain of whichever position inside the match so far has the farthest
 // head, the candidates being that chain's entries less the offset.
-func bestSlow(f *finder, i, k, nice, from int) (int, int) {
-	buf := f.buf
-	maxL := f.maxLen(i)
-	if maxL < minMatch {
+func bestSlow(f *core.Finder, i, k, nice, from int) (int, int) {
+	buf := f.Buf
+	maxL := f.MaxLen(i)
+	if maxL < core.MinMatch {
 		return 0, 0
 	}
 	nice = min(nice, maxL)
-	hi := f.hash(i)
+	hi := f.Hash(i)
 	// head is zlib-ng's, which holds i: it inserts before searching.
 	head := func(p int) int {
-		if h := f.hash(p); h != hi {
-			return int(f.head[h])
+		if h := f.Hash(p); h != hi {
+			return int(f.Head[h])
 		}
 		return i
 	}
-	c := int(f.head[hi])
-	limitBase := max(f.lo(i), -1)
+	c := int(f.Head[hi])
+	limitBase := max(f.Lo(i), -1)
 	if c < 0 || c <= limitBase {
 		return 0, 0
 	}
-	best, dist := max(from, minMatch-1), 0
+	best, dist := max(from, core.MinMatch-1), 0
 	off, limit := 0, limitBase
-	if best >= minMatch {
+	if best >= core.MinMatch {
 		// Continuing a lazy search: the farthest chain among the match's
 		// positions not yet inserted, i+1 on.
 		for j := 3; j <= best && i+j < len(buf); j++ {
@@ -83,18 +89,18 @@ func bestSlow(f *finder, i, k, nice, from int) (int, int) {
 	}
 	for c < i {
 		m := c - off
-		if l := matchLen(buf, m, i, maxL); l > best {
+		if l := core.MatchLen(buf, m, i, maxL); l > best {
 			best, dist = l, i-m
 			if best >= nice {
 				return best, dist
 			}
-			if l > minMatch && m+l < i {
+			if l > core.MinMatch && m+l < i {
 				// Re-root at the farthest chain among the match's positions,
 				// or that of its last 3 bytes and the next.
 				c, off = m, 0
 				next := c
-				for j := 0; j <= l-minMatch; j++ {
-					if p := f.next(c + j); p < next {
+				for j := 0; j <= l-core.MinMatch; j++ {
+					if p := f.Next(c + j); p < next {
 						if p <= limitBase+j {
 							return best, dist
 						}
@@ -116,7 +122,7 @@ func bestSlow(f *finder, i, k, nice, from int) (int, int) {
 		if k--; k == 0 {
 			break
 		}
-		if c = f.next(c); c <= limit {
+		if c = f.Next(c); c <= limit {
 			break
 		}
 	}

@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/W-Floyd/go-rankflate/internal/core"
 )
 
 func TestGoStreams(t *testing.T) {
@@ -27,7 +29,7 @@ func TestGoStreams(t *testing.T) {
 			continue
 		}
 		var st Stats
-		side, _, err := analyze(p, bytes.NewReader(comp), int64(len(comp)), 0, -1, nil, &st)
+		side, _, err := core.AnalyzeChunk(p, bytes.NewReader(comp), int64(len(comp)), 0, -1, nil, &st)
 		if err != nil {
 			fmt.Println(f, err)
 			continue

@@ -1,4 +1,4 @@
-package rankflate
+package core
 
 import "fmt"
 
@@ -43,31 +43,31 @@ type Params struct {
 
 func (p Params) maxDist() int {
 	if p.MaxDist == 0 {
-		return windowSize
+		return WindowSize
 	}
 	return p.MaxDist
 }
 
-func (p Params) valid() bool {
+func (p Params) Valid() bool {
 	if p.Model != 0 {
 		m := modelByID(p.Model)
 		return m != nil && m.Valid(p)
 	}
-	return p.Table == 0 && p.validZlib()
+	return p.Table == 0 && p.ValidZlib()
 }
 
 // validZlib says whether the zlib family's fields are valid parameters.
-func (p Params) validZlib() bool {
-	return p.K >= 1 && p.K <= 1<<16 && p.MaxLazy >= 0 && p.MaxLazy <= maxMatch+1 &&
-		p.GoodLength >= 0 && p.GoodLength <= maxMatch+1 && p.NiceLength >= minMatch && p.NiceLength <= maxMatch &&
-		p.MaxInsert >= 0 && p.MaxInsert <= maxMatch && p.TooFar >= 0 && p.TooFar <= windowSize &&
-		p.MaxDist >= 0 && p.MaxDist <= windowSize && (p.MaxDist == 0 || p.MaxDist >= minMatch) && p.Hash >= 0 && p.Hash <= 1 &&
-		p.MinLength >= 0 && p.MinLength <= maxMatch && p.EarlyExit >= 0 && p.EarlyExit <= 1
+func (p Params) ValidZlib() bool {
+	return p.K >= 1 && p.K <= 1<<16 && p.MaxLazy >= 0 && p.MaxLazy <= MaxMatch+1 &&
+		p.GoodLength >= 0 && p.GoodLength <= MaxMatch+1 && p.NiceLength >= MinMatch && p.NiceLength <= MaxMatch &&
+		p.MaxInsert >= 0 && p.MaxInsert <= MaxMatch && p.TooFar >= 0 && p.TooFar <= WindowSize &&
+		p.MaxDist >= 0 && p.MaxDist <= WindowSize && (p.MaxDist == 0 || p.MaxDist >= MinMatch) && p.Hash >= 0 && p.Hash <= 1 &&
+		p.MinLength >= 0 && p.MinLength <= MaxMatch && p.EarlyExit >= 0 && p.EarlyExit <= 1
 }
 
 func (p Params) String() string {
 	if p.Model == 0 {
-		return p.zlibString()
+		return p.ZlibString()
 	}
 	if d, ok := modelByID(p.Model).(Describer); ok {
 		return d.Describe(p)
@@ -76,18 +76,18 @@ func (p Params) String() string {
 }
 
 // zlibString formats the zlib family's fields.
-func (p Params) zlibString() string {
+func (p Params) ZlibString() string {
 	return fmt.Sprintf("K=%d lazy=%d good=%d nice=%d ins=%d far=%d dist=%d hash=%d min=%d early=%d", p.K, p.MaxLazy, p.GoodLength, p.NiceLength, p.MaxInsert, p.TooFar, p.MaxDist, p.Hash, p.MinLength, p.EarlyExit)
 }
 
 // zlibFields are the zlib family's fields in header order.
-func (p Params) zlibFields() []int {
+func (p Params) ZlibFields() []int {
 	return []int{p.K, p.MaxLazy, p.GoodLength, p.NiceLength, p.MaxInsert, p.TooFar, p.MaxDist, p.Hash, p.MinLength, p.EarlyExit}
 }
 
 // withZlibFields is p with the zlib family's fields set from v, in header
 // order.
-func (p Params) withZlibFields(v []int) Params {
+func (p Params) WithZlibFields(v []int) Params {
 	p.K, p.MaxLazy, p.GoodLength, p.NiceLength, p.MaxInsert, p.TooFar, p.MaxDist, p.Hash, p.MinLength, p.EarlyExit = v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9]
 	return p
 }
@@ -113,4 +113,4 @@ func ZlibParams(level, k int) Params {
 }
 
 // zlibMaxDist is zlib's MAX_DIST: 32 KiB less MIN_LOOKAHEAD.
-const zlibMaxDist = windowSize - (maxMatch + minMatch + 1)
+const zlibMaxDist = WindowSize - (MaxMatch + MinMatch + 1)

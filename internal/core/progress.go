@@ -1,4 +1,4 @@
-package rankflate
+package core
 
 import (
 	"sync"

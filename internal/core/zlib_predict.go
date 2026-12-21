@@ -1,16 +1,16 @@
-package rankflate
+package core
 
 // search is the predictor's match at i among k candidates, if longer than
 // from.
-func (m *model) search(i, k, from int) (int, int, bool) {
+func (m *ModelState) search(i, k, from int) (int, int, bool) {
 	var l, d int
 	ex := false
-	if m.searchFn != nil {
-		l, d = m.searchFn(m.f, i, k, m.pp.NiceLength, from)
+	if m.SearchFn != nil {
+		l, d = m.SearchFn(m.Finder, i, k, m.pp.NiceLength, from)
 	} else {
-		l, d, ex = m.f.best(i, k, m.pp.NiceLength, from)
+		l, d, ex = m.Finder.best(i, k, m.pp.NiceLength, from)
 	}
-	if m.pp.TooFar > 0 && l == minMatch && d > m.pp.TooFar || l < m.pp.MinLength {
+	if m.pp.TooFar > 0 && l == MinMatch && d > m.pp.TooFar || l < m.pp.MinLength {
 		return 0, 0, false
 	}
 	return l, d, ex
@@ -18,12 +18,12 @@ func (m *model) search(i, k, from int) (int, int, bool) {
 
 // predict inserts i and returns the predicted match there and the kind of
 // prediction.
-func (m *model) predict(i int) (length, dist, kind int, exhausted bool) {
-	if m.tp != nil {
-		length, dist = m.tp.lookup(i)
-		m.f.insert(i)
+func (m *ModelState) predict(i int) (length, dist, kind int, exhausted bool) {
+	if m.Predictor != nil {
+		length, dist = m.Predictor.Lookup(i)
+		m.Finder.Insert(i)
 		m.hashed = i + 1
-		if length < minMatch {
+		if length < MinMatch {
 			return 0, 0, kindNone, false
 		}
 		return length, dist, kindMatch, false
@@ -33,13 +33,13 @@ func (m *model) predict(i int) (length, dist, kind int, exhausted bool) {
 	} else {
 		length, dist, exhausted = m.search(i, m.pp.K, 0)
 	}
-	m.f.insert(i)
+	m.Finder.Insert(i)
 	m.hashed = i + 1
 	m.cachePos = -1
-	if length < minMatch {
+	if length < MinMatch {
 		return 0, 0, kindNone, exhausted
 	}
-	if m.pp.MaxLazy == 0 || length >= m.pp.MaxLazy || i+1 >= len(m.f.buf) {
+	if m.pp.MaxLazy == 0 || length >= m.pp.MaxLazy || i+1 >= len(m.Finder.Buf) {
 		return length, dist, kindMatch, exhausted
 	}
 	k := m.pp.K
@@ -55,7 +55,7 @@ func (m *model) predict(i int) (length, dist, kind int, exhausted bool) {
 }
 
 // catchUp inserts the positions a stored run skipped, those still in reach.
-func (m *model) catchUp() {
-	m.f.insertRun(max(m.hashed, m.pos-windowSize), m.pos)
-	m.hashed = m.pos
+func (m *ModelState) CatchUp() {
+	m.Finder.insertRun(max(m.hashed, m.Pos-WindowSize), m.Pos)
+	m.hashed = m.Pos
 }

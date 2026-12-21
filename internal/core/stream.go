@@ -1,4 +1,4 @@
-package rankflate
+package core
 
 import (
 	"bufio"
@@ -158,7 +158,7 @@ const priorFloor = 0.001
 type anaJob struct {
 	k          int
 	start, end int64 // bits: the first block's start, the last's end
-	pc         *parsed
+	pc         *Parsed
 	side       []byte
 	stored     int64
 	adapted    bool
@@ -261,7 +261,7 @@ func analyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 				x.Plain += j.plain
 				x.End = j.ownedEnd
 				res.Stored += j.stored
-				res.Adapted += b2i(j.adapted)
+				res.Adapted += B2i(j.adapted)
 			}
 			if err == nil && opt.MaxSide > 0 && x.End >= opt.MaxSideAfter && float64(x.Side) > opt.MaxSide*float64(x.End) {
 				err = fmt.Errorf("%w: %d bytes for the first %d of the stream", ErrTooCostly, x.Side, x.End)
@@ -323,16 +323,16 @@ const reorderChunks = 16
 // Adapt > 1, Detect's best Adapt), and the share of its sample's bytes the
 // best cost.
 func streamParams(r io.ReaderAt, size int64, o *Options) ([]Params, float64, error) {
-	pc, err := parseChunk(r, size, 0, -1, nil, detectSample)
+	pc, err := ParseChunk(r, size, 0, -1, nil, DetectSample)
 	if err != nil {
 		return nil, 0, err
 	}
 	// The baseline is the start's: a sample spanning a change of encoder
 	// would raise it past the chunks the change made costly.
-	head := pc.prefix(adaptBase)
+	head := pc.Prefix(adaptBase)
 	var ps []Params
 	if o.Params != nil {
-		if !o.Params.valid() {
+		if !o.Params.Valid() {
 			return nil, 0, fmt.Errorf("rankflate: invalid params %v", *o.Params)
 		}
 		ps = []Params{*o.Params}
@@ -355,13 +355,13 @@ func streamParams(r io.ReaderAt, size int64, o *Options) ([]Params, float64, err
 
 // tryPriors returns the first of o.Priors that codes head within its
 // slack, and the share it costs.
-func tryPriors(head *parsed, o *Options) (Params, float64, bool) {
+func tryPriors(head *Parsed, o *Options) (Params, float64, bool) {
 	if o.Adapt > 1 {
 		return Params{}, 0, false
 	}
 	n := float64(max(1, compressedBytes(head)))
 	for _, pr := range o.Priors {
-		if !pr.Params.valid() {
+		if !pr.Params.Valid() {
 			continue
 		}
 		side, err := encode(pr.Params, head, nil, true, false)
@@ -382,19 +382,19 @@ const adaptBase = 64 << 10
 // compressedBytes approximates the stream bytes behind a parsed sample,
 // which may end inside a block: the bits its tokens take at 8 per literal
 // and 24 per match are a fair proxy where the true end is unknown.
-func compressedBytes(pc *parsed) int64 {
+func compressedBytes(pc *Parsed) int64 {
 	if pc.endBit > 0 {
 		return pc.ownedEnd()
 	}
 	var bits int64
-	for _, b := range pc.blocks {
-		if b.typ == 0 {
-			bits += 8 * int64(b.len)
+	for _, b := range pc.Blocks {
+		if b.Typ == 0 {
+			bits += 8 * int64(b.Len)
 			continue
 		}
-		for _, t := range b.ctoks {
-			if t&litRun != 0 {
-				bits += 8 * int64(t&^litRun)
+		for _, t := range b.Ctoks {
+			if t&LitRun != 0 {
+				bits += 8 * int64(t&^LitRun)
 			} else {
 				bits += 24
 			}
@@ -413,19 +413,19 @@ func analyzeJob(ps []Params, base float64, r io.ReaderAt, size int64, j *anaJob,
 		return err
 	}
 	src := &srcAt{r: r, b: b, off: j.start >> 3}
-	if last := pc.blocks[len(pc.blocks)-1]; last.final {
+	if last := pc.Blocks[len(pc.Blocks)-1]; last.Final {
 		if pc.tbits = uint8(-j.end & 7); pc.tbits > 0 {
 			pc.trailing = b[j.end>>3-src.off] >> (j.end & 7)
 		}
 	}
-	testParseHook(j.k, pc)
+	TestParseHook(j.k, pc)
 	if err := checkStored(pc, src, j.start); err != nil {
 		return err
 	}
-	j.plain = int64(len(pc.buf) - pc.window)
-	for _, b := range pc.blocks {
-		if b.typ == 0 {
-			j.stored += int64(b.len)
+	j.plain = int64(len(pc.Buf) - pc.Window)
+	for _, b := range pc.Blocks {
+		if b.Typ == 0 {
+			j.stored += int64(b.Len)
 		}
 	}
 	j.ownedEnd = pc.ownedEnd()
@@ -433,13 +433,13 @@ func analyzeJob(ps []Params, base float64, r io.ReaderAt, size int64, j *anaJob,
 	if j.side, j.adapted, err = encodeAdapted(ps, base, src, pc, j.start, o); err != nil {
 		return err
 	}
-	full := o.VerifySample > 0 && (j.k%o.VerifySample == 0 || pc.blocks[len(pc.blocks)-1].final)
+	full := o.VerifySample > 0 && (j.k%o.VerifySample == 0 || pc.Blocks[len(pc.Blocks)-1].Final)
 	if !o.Verify && !full {
 		return nil
 	}
 	want := b[:j.ownedEnd-src.off]
 	if o.Verify {
-		got, err := emitParsed(pc, b[0]&(1<<(j.start&7)-1), uint8(j.start&7), len(want))
+		got, err := EmitParsed(pc, b[0]&(1<<(j.start&7)-1), uint8(j.start&7), len(want))
 		if err == nil && !bytes.Equal(got, want) {
 			err = errors.New("the blocks parsed write back other bytes")
 		}
@@ -451,7 +451,7 @@ func analyzeJob(ps []Params, base float64, r io.ReaderAt, size int64, j *anaJob,
 		return nil
 	}
 	var got bytes.Buffer
-	if _, err := rebuild(j.side, pc.buf[pc.window:], pc.buf[:pc.window], &got); err != nil {
+	if _, err := rebuild(j.side, pc.Buf[pc.Window:], pc.Buf[:pc.Window], &got); err != nil {
 		return fmt.Errorf("%w: rebuilding the chunk at bit %d: %w", ErrVerify, j.start, err)
 	}
 	if !bytes.Equal(got.Bytes(), want) {
@@ -462,18 +462,18 @@ func analyzeJob(ps []Params, base float64, r io.ReaderAt, size int64, j *anaJob,
 
 // checkStored requires the chunk's stored blocks' plain text to be the
 // stream's bytes; the encoder checks the Huffman blocks' tokens against it.
-func checkStored(pc *parsed, src *srcAt, start int64) error {
-	pos, bit := pc.window, start
-	for _, b := range pc.blocks {
-		if b.typ != 0 {
-			pos += b.plainLen()
+func checkStored(pc *Parsed, src *srcAt, start int64) error {
+	pos, bit := pc.Window, start
+	for _, b := range pc.Blocks {
+		if b.Typ != 0 {
+			pos += b.PlainLen()
 			bit = b.end
 			continue
 		}
 		data := (bit+3+int64(b.padBits))>>3 + 4
-		n := int64(b.len)
+		n := int64(b.Len)
 		if data < src.off || data+n > src.off+int64(len(src.b)) ||
-			!bytes.Equal(src.b[data-src.off:data-src.off+n], pc.buf[pos:pos+int(n)]) {
+			!bytes.Equal(src.b[data-src.off:data-src.off+n], pc.Buf[pos:pos+int(n)]) {
 			return fmt.Errorf("%w: the stored block at bit %d", ErrPlainMismatch, bit)
 		}
 		pos += int(n)
@@ -513,11 +513,11 @@ const (
 
 // encodeAdapted encodes a chunk as Options.Adapt says: see there. base is
 // the side information's share Detect's sample cost.
-func encodeAdapted(ps []Params, base float64, r io.ReaderAt, pc *parsed, start int64, o *Options) (side []byte, adapted bool, err error) {
+func encodeAdapted(ps []Params, base float64, r io.ReaderAt, pc *Parsed, start int64, o *Options) (side []byte, adapted bool, err error) {
 	sample := min(max(o.ChunkSize/16, 16<<10), 64<<10)
 	p := ps[0]
 	if o.Adapt > 1 && len(ps) > 1 {
-		view := pc.prefix(sample)
+		view := pc.Prefix(sample)
 		scores := make([]int, len(ps))
 		for i, q := range ps {
 			b, err := encode(q, view, nil, true, false)
@@ -536,18 +536,18 @@ func encodeAdapted(ps []Params, base float64, r io.ReaderAt, pc *parsed, start i
 			p = ps[best]
 		}
 	}
-	if side, err = encodeChunk(p, r, pc, start, nil, o.Verify); err != nil {
+	if side, err = EncodeChunk(p, r, pc, start, nil, o.Verify); err != nil {
 		return nil, false, err
 	}
 	owned := float64(max(1, pc.ownedEnd()-start>>3))
 	if o.Adapt < 0 || float64(len(side)-adaptFixed) <= max(adaptRefit, adaptOver*base)*owned {
 		return side, p != ps[0], nil
 	}
-	fresh, err := halve(pc.prefix(sample), o.MaxK, 1, sample)
+	fresh, err := halve(pc.Prefix(sample), o.MaxK, 1, sample)
 	if err != nil || fresh[0] == p {
 		return side, p != ps[0], err
 	}
-	alt, err := encodeChunk(fresh[0], r, pc, start, nil, o.Verify)
+	alt, err := EncodeChunk(fresh[0], r, pc, start, nil, o.Verify)
 	if err != nil || len(alt) >= len(side) {
 		return side, p != ps[0], err
 	}
@@ -570,7 +570,7 @@ func splitStream(ctx context.Context, r io.ReaderAt, size int64, o *Options, pla
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		testDecodeHook(pl, read)
+		TestDecodeHook(pl, read)
 		if _, err := pw.Write(pl); err != nil {
 			return err
 		}
@@ -585,7 +585,7 @@ func splitStream(ctx context.Context, r io.ReaderAt, size int64, o *Options, pla
 		pc := j.pc
 		pc.add(b, pl)
 		j.end, pc.endBit = b.EndBit, b.EndBit
-		n := len(pc.buf) - pc.window
+		n := len(pc.Buf) - pc.Window
 		if o.MaxChunk > 0 && n > o.MaxChunk {
 			return fmt.Errorf("%w: %d bytes of plain text at bit %d", ErrChunkTooLarge, n, j.start)
 		}
@@ -594,7 +594,7 @@ func splitStream(ctx context.Context, r io.ReaderAt, size int64, o *Options, pla
 		}
 		var next *anaJob
 		if !b.Final {
-			w := pc.buf[len(pc.buf)-min(len(pc.buf), windowSize):]
+			w := pc.Buf[len(pc.Buf)-min(len(pc.Buf), WindowSize):]
 			next = &anaJob{start: b.EndBit, end: b.EndBit, done: make(chan struct{}),
 				pc: newParsed(w, o.ChunkSize)}
 		}
@@ -624,14 +624,14 @@ func splitStream(ctx context.Context, r io.ReaderAt, size int64, o *Options, pla
 }
 
 // testParseHook lets tests corrupt chunk k's parse.
-var testParseHook = func(k int, pc *parsed) {}
+var TestParseHook = func(k int, pc *Parsed) {}
 
 // ErrVerify is a chunk failing Options.Verify or VerifySample.
 var ErrVerify = errors.New("rankflate: verify failed")
 
 // testDecodeHook lets tests corrupt a block's plain text, at plain text
 // offset off.
-var testDecodeHook = func(b []byte, off int64) {}
+var TestDecodeHook = func(b []byte, off int64) {}
 
 type rebJob struct {
 	k             int
@@ -662,7 +662,7 @@ func RebuildChunks(ctx context.Context, x *Index, from, to int, window []byte, p
 	if from < 0 || to > len(x.Chunks) || from >= to {
 		return fmt.Errorf("rankflate: chunks %d-%d of %d", from, to, len(x.Chunks))
 	}
-	need := min(x.Chunks[from].Plain, windowSize)
+	need := min(x.Chunks[from].Plain, WindowSize)
 	if int64(len(window)) < need {
 		return fmt.Errorf("rankflate: window of %d bytes, chunk %d needs %d", len(window), from, need)
 	}
@@ -753,7 +753,7 @@ func rebuildChunks(ctx context.Context, x *Index, from, to int, window []byte, p
 				return nil
 			}
 			next := append(bytes.Clone(win), j.plain...)
-			win = next[len(next)-min(len(next), windowSize):]
+			win = next[len(next)-min(len(next), WindowSize):]
 		}
 		return nil
 	}()

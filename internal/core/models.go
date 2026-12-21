@@ -1,4 +1,12 @@
-package rankflate
+// Package core is rankflate's engine: the coder every model shares, the
+// zlib family (model 0), the chunk format, Detect, and the chunk and stream
+// APIs the root package re-exports. Models register with Register.
+package core
+
+import (
+	"fmt"
+	"slices"
+)
 
 // A Model is a family of predictors: how an encoder's tokens are guessed
 // from the plain text. Model 0, the zlib family, is the coder's own
@@ -14,7 +22,7 @@ type Model interface {
 	Valid(p Params) bool
 	// NewCoder returns the block coder of a chunk whose plain text, after
 	// window bytes of the window, is in m's buffer.
-	NewCoder(m *model) blockCoder
+	NewCoder(m *ModelState) BlockCoder
 }
 
 // A Recognizer replays the start of pc as each of its variants would have
@@ -23,7 +31,7 @@ type Model interface {
 // bound is none). clean means no token missed over enough of them to be
 // sure.
 type Recognizer interface {
-	Recognize(pc *parsed, bound int) (p Params, misses, tokens int, clean bool)
+	Recognize(pc *Parsed, bound int) (p Params, misses, tokens int, clean bool)
 }
 
 // A ParamCodec writes, in a chunk's header after the model and its Table,
@@ -61,17 +69,30 @@ type PredictorParamser interface {
 // A blockCoder codes the blocks of Huffman type (fixed or dynamic) of a
 // chunk, and keeps up with the stored ones. Like the rest of the coder it
 // is one code path for encoding and decoding.
-type blockCoder interface {
+type BlockCoder interface {
 	// codeBlock codes b, its type and final flag already coded; encoding,
 	// b.tokens are the block's.
-	codeBlock(b *blk) error
+	CodeBlock(b *Block) error
 	// stored is told of a stored block, the plain text from..to.
-	stored(from, to int)
+	Stored(from, to int)
 }
 
 // models are the registered models, by ID from 1; model 0 is the zlib
-// family.
-var models = []Model{goTableModel{}, libdeflateModel{}, zlibNGSlowModel{}, zlibExactModel{}}
+// family. Detect tries them in this order.
+var models []Model
+
+// Register adds a model; a model's package calls it from init. IDs must be
+// unique: they are frozen in the side information.
+func Register(m Model) {
+	if m.ID() <= 0 || modelByID(m.ID()) != nil {
+		panic(fmt.Sprintf("rankflate: model ID %d registered twice or invalid", m.ID()))
+	}
+	i := 0
+	for i < len(models) && models[i].ID() < m.ID() {
+		i++
+	}
+	models = slices.Insert(models, i, m)
+}
 
 func modelByID(id int) Model {
 	for _, m := range models {
@@ -92,7 +113,7 @@ func modelName(id int) string {
 // raceModels recognizes pc against the registered models. A clean hit is
 // returned at once (clean); otherwise the best candidate that missed on
 // fewer than half its tokens, if any.
-func raceModels(pc *parsed) (best Params, ok, clean bool) {
+func RaceModels(pc *Parsed) (best Params, ok, clean bool) {
 	bound := -1
 	for _, m := range models {
 		r, isR := m.(Recognizer)

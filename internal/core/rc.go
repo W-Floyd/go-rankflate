@@ -1,4 +1,4 @@
-package rankflate
+package core
 
 import (
 	"errors"
@@ -8,16 +8,16 @@ import (
 
 // prob is an adaptive binary context: p is P(bit = 0) in 1/65536 units, n
 // counts updates so a young context learns fast and an old one precisely.
-type prob struct {
+type Prob struct {
 	p uint16
 	n uint8
 }
 
-func newProb() prob { return prob{p: 1 << 15} }
+func newProb() Prob { return Prob{p: 1 << 15} }
 
 var rateShift = [...]uint8{1, 2, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 7}
 
-func (c *prob) update(bit int) {
+func (c *Prob) update(bit int) {
 	s := rateShift[c.n]
 	if int(c.n) < len(rateShift)-1 {
 		c.n++
@@ -33,12 +33,12 @@ func (c *prob) update(bit int) {
 type category int
 
 const (
-	catBlock category = iota
-	catHeader
-	catLitDecision
-	catMatchDecision
-	catLength
-	catDist
+	CatBlock category = iota
+	CatHeader
+	CatLitDecision
+	CatMatchDecision
+	CatLength
+	CatDist
 	catStored
 	numCategories
 )
@@ -60,13 +60,13 @@ func init() {
 	}
 }
 
-var errSide = errors.New("rankflate: malformed side information")
+var ErrSide = errors.New("rankflate: malformed side information")
 
 // coder is an LZMA-style binary range coder, encoding or decoding: the model
 // calls the same methods either way, so analysis and rebuild cannot drift
 // apart. When decoding, the value arguments are ignored.
 type coder struct {
-	dec bool
+	Dec bool
 
 	// encoder
 	low       uint64
@@ -81,16 +81,16 @@ type coder struct {
 	over int // bytes read past the input
 
 	rng   uint32
-	stats *Stats
-	cat   category
+	Stats *Stats
+	Cat   category
 }
 
 func newEncoder(out []byte, st *Stats) *coder {
-	return &coder{rng: 0xffffffff, cacheSize: 1, out: out, stats: st}
+	return &coder{rng: 0xffffffff, cacheSize: 1, out: out, Stats: st}
 }
 
 func newDecoder(in []byte) *coder {
-	c := &coder{dec: true, rng: 0xffffffff, in: in}
+	c := &coder{Dec: true, rng: 0xffffffff, in: in}
 	for range 5 {
 		c.code = c.code<<8 | uint32(c.next())
 	}
@@ -137,9 +137,9 @@ func (c *coder) finish() []byte {
 func (c *coder) overrun() bool { return c.over > 0 }
 
 // bit codes one bit with an adaptive context.
-func (c *coder) bit(p *prob, b int) int {
+func (c *coder) Bit(p *Prob, b int) int {
 	bound := (c.rng >> 16) * uint32(p.p)
-	if c.dec {
+	if c.Dec {
 		if c.code < bound {
 			c.rng, b = bound, 0
 		} else {
@@ -152,12 +152,12 @@ func (c *coder) bit(p *prob, b int) int {
 			c.code = c.code<<8 | uint32(c.next())
 		}
 	} else {
-		if c.stats != nil {
+		if c.Stats != nil {
 			q := uint32(p.p)
 			if b != 0 {
 				q = 65536 - q
 			}
-			c.stats.Bits[c.cat] += costTable[q>>4]
+			c.Stats.Bits[c.Cat] += costTable[q>>4]
 		}
 		if b == 0 {
 			c.rng = bound
@@ -176,7 +176,7 @@ func (c *coder) bit(p *prob, b int) int {
 
 // direct codes the low n bits of v (n at most 32) at probability one half.
 func (c *coder) direct(v uint32, n uint) uint32 {
-	if c.dec {
+	if c.Dec {
 		v = 0
 		for range n {
 			c.rng >>= 1
@@ -193,8 +193,8 @@ func (c *coder) direct(v uint32, n uint) uint32 {
 		}
 		return v
 	}
-	if c.stats != nil {
-		c.stats.Bits[c.cat] += float64(n)
+	if c.Stats != nil {
+		c.Stats.Bits[c.Cat] += float64(n)
 	}
 	for i := int(n) - 1; i >= 0; i-- {
 		c.rng >>= 1
@@ -211,15 +211,15 @@ func (c *coder) direct(v uint32, n uint) uint32 {
 
 // gamma codes v >= 0 as an adaptive Elias-gamma code of v+1: the bit length
 // in unary, then the bits below the top, the first two with contexts.
-type gamma struct {
-	unary [maxGamma + 1]prob
-	mant  [maxGamma + 1][3]prob
+type Gamma struct {
+	unary [maxGamma + 1]Prob
+	mant  [maxGamma + 1][3]Prob
 }
 
 const maxGamma = 32
 
-func newGamma() *gamma {
-	g := new(gamma)
+func NewGamma() *Gamma {
+	g := new(Gamma)
 	for i := range g.unary {
 		g.unary[i] = newProb()
 		for j := range g.mant[i] {
@@ -231,12 +231,12 @@ func newGamma() *gamma {
 
 // gamma returns the value coded; decoding, ok is false for a length past
 // maxGamma.
-func (c *coder) gamma(g *gamma, v uint32) (uint32, bool) {
+func (c *coder) Gamma(g *Gamma, v uint32) (uint32, bool) {
 	x := v + 1
 	nb := bits.Len32(x) - 1
-	if c.dec {
+	if c.Dec {
 		nb = 0
-		for c.bit(&g.unary[nb], 0) == 1 {
+		for c.Bit(&g.unary[nb], 0) == 1 {
 			nb++
 			if nb > maxGamma {
 				return 0, false
@@ -244,19 +244,19 @@ func (c *coder) gamma(g *gamma, v uint32) (uint32, bool) {
 		}
 	} else {
 		for k := range nb {
-			c.bit(&g.unary[k], 1)
+			c.Bit(&g.unary[k], 1)
 		}
-		c.bit(&g.unary[nb], 0)
+		c.Bit(&g.unary[nb], 0)
 	}
 	if nb == 0 {
 		return 0, true
 	}
 	y := uint32(1)
-	b1 := c.bit(&g.mant[nb][0], int(x>>(nb-1)&1))
+	b1 := c.Bit(&g.mant[nb][0], int(x>>(nb-1)&1))
 	y = y<<1 | uint32(b1)
 	rest := nb - 1
 	if rest > 0 {
-		b2 := c.bit(&g.mant[nb][1+b1], int(x>>(nb-2)&1))
+		b2 := c.Bit(&g.mant[nb][1+b1], int(x>>(nb-2)&1))
 		y = y<<1 | uint32(b2)
 		rest--
 	}

@@ -1,4 +1,4 @@
-package rankflate
+package core
 
 import (
 	"io"
@@ -7,7 +7,7 @@ import (
 
 // detectSample is how much plain text in Huffman blocks Detect fits on,
 // within the first maxScan bytes.
-const detectSample = 1 << 20
+const DetectSample = 1 << 20
 
 // Detect fits parameters on the start of a chunk (as Analyze takes it, but
 // endBit may be -1 for "as far as needed"): on its first MiB of plain text
@@ -18,15 +18,15 @@ const detectSample = 1 << 20
 // replayed shorter, trading side information for speed. (Fitting at the
 // cap instead picks deeper-searching levels, which cost as much again.)
 func Detect(r io.ReaderAt, size, startBit, endBit int64, window []byte, maxK int) (Params, error) {
-	pc, err := parseChunk(r, size, startBit, endBit, window, detectSample)
+	pc, err := ParseChunk(r, size, startBit, endBit, window, DetectSample)
 	if err != nil {
 		return Params{}, err
 	}
-	return fit(pc, maxK)
+	return Fit(pc, maxK)
 }
 
 // candidates are the parameter sets Detect tries.
-func candidates() []Params {
+func Candidates() []Params {
 	var ps []Params
 	for level := 1; level <= 9; level++ {
 		p := ZlibParams(level, 0)
@@ -47,12 +47,12 @@ func candidates() []Params {
 		}
 	}
 	// zlib-ng's deflate_quick.
-	return append(ps, Params{K: 1, NiceLength: maxMatch, MaxInsert: minMatch, MaxDist: zlibMaxDist, Hash: 1, MinLength: 4})
+	return append(ps, Params{K: 1, NiceLength: MaxMatch, MaxInsert: MinMatch, MaxDist: zlibMaxDist, Hash: 1, MinLength: 4})
 }
 
 // fit picks among the candidates by successive halving: all on the start
 // of the sample, the best few on more, the best two on all of it.
-func fit(pc *parsed, maxK int) (Params, error) {
+func Fit(pc *Parsed, maxK int) (Params, error) {
 	ps, err := fitRanked(pc, maxK, 1)
 	if err != nil {
 		return Params{}, err
@@ -61,25 +61,25 @@ func fit(pc *parsed, maxK int) (Params, error) {
 }
 
 // fitRanked is fit keeping the best n, best first.
-func fitRanked(pc *parsed, maxK, n int) ([]Params, error) {
-	return halve(pc, maxK, n, detectSample)
+func fitRanked(pc *Parsed, maxK, n int) ([]Params, error) {
+	return halve(pc, maxK, n, DetectSample)
 }
 
 // halve ranks the candidates on pc by successive halving: all on a
 // sixteenth of sample bytes of plain text in Huffman blocks, the best 8 on
 // a quarter, the best n (2 at least) on all of it; then caps their K at
 // maxK.
-func halve(pc *parsed, maxK, n, sample int) ([]Params, error) {
+func halve(pc *Parsed, maxK, n, sample int) ([]Params, error) {
 	// A registered model that replays the stream's start cleanly wins
 	// without the zlib family's search; one that merely fits races it below.
-	mp, mok, clean := raceModels(pc)
+	mp, mok, clean := RaceModels(pc)
 	if clean {
 		return []Params{mp}, nil
 	}
-	ps := prune(candidates(), pc)
-	var last *parsed
+	ps := prune(Candidates(), pc)
+	var last *Parsed
 	for _, round := range []struct{ plain, keep int }{{sample / 16, max(8, n)}, {sample / 4, max(2, n)}, {sample, n}} {
-		view := pc.prefix(round.plain)
+		view := pc.Prefix(round.plain)
 		if view == last {
 			// A sample shorter than the last round's whole: ranking it again, a stable
 			// sort of an order it gave, gives that order.
@@ -88,17 +88,17 @@ func halve(pc *parsed, maxK, n, sample int) ([]Params, error) {
 		}
 		last = view
 		var err error
-		if ps, err = rank(ps, view, round.keep); err != nil {
+		if ps, err = Rank(ps, view, round.keep); err != nil {
 			return nil, err
 		}
 	}
-	return settle(pc, ps, maxK, n, sample, mp, mok), nil
+	return Settle(pc, ps, maxK, n, sample, mp, mok), nil
 }
 
 // settle finishes a ranking of the zlib family, ps: models' rivals race its
 // best, K is capped at maxK, a registered model that fit, mp, races the
 // best, and Upgraders replace what they can.
-func settle(pc *parsed, ps []Params, maxK, n, sample int, mp Params, mok bool) []Params {
+func Settle(pc *Parsed, ps []Params, maxK, n, sample int, mp Params, mok bool) []Params {
 	// Rivals of the fit must win clearly: the sample is short for their
 	// own, often deeper, search.
 	for _, m := range models {
@@ -110,7 +110,7 @@ func settle(pc *parsed, ps []Params, maxK, n, sample int, mp Params, mok bool) [
 		if !ok {
 			continue
 		}
-		view := pc.prefix(sample / 4)
+		view := pc.Prefix(sample / 4)
 		a, errA := encode(vp, view, nil, true, false)
 		b, errB := encode(ps[0], view, nil, true, false)
 		if errA == nil && errB == nil && 4*len(a) < 3*len(b) {
@@ -123,7 +123,7 @@ func settle(pc *parsed, ps []Params, maxK, n, sample int, mp Params, mok bool) [
 		}
 	}
 	if mok {
-		view := pc.prefix(sample / 4)
+		view := pc.Prefix(sample / 4)
 		a, errA := encode(mp, view, nil, true, false)
 		b, errB := encode(ps[0], view, nil, true, false)
 		if errA == nil && errB == nil && len(a) < len(b) {
@@ -145,13 +145,13 @@ func settle(pc *parsed, ps []Params, maxK, n, sample int, mp Params, mok bool) [
 // prune drops the candidates that never emit a match of length 3, when pc
 // has one. (Its having none rules out nothing: those emitting them can fit
 // best on their other settings.)
-func prune(ps []Params, pc *parsed) []Params {
+func prune(ps []Params, pc *Parsed) []Params {
 	if !hasShortMatch(pc) {
 		return ps
 	}
 	out := make([]Params, 0, len(ps))
 	for _, p := range ps {
-		if p.MinLength <= minMatch {
+		if p.MinLength <= MinMatch {
 			out = append(out, p)
 		}
 	}
@@ -159,11 +159,11 @@ func prune(ps []Params, pc *parsed) []Params {
 }
 
 // hasShortMatch says whether pc holds a match of length 3.
-func hasShortMatch(pc *parsed) bool {
-	for _, b := range pc.blocks {
-		for _, t := range b.ctoks {
-			if t&litRun == 0 && t.IsMatch() {
-				if l, _ := t.Match(); l == minMatch {
+func hasShortMatch(pc *Parsed) bool {
+	for _, b := range pc.Blocks {
+		for _, t := range b.Ctoks {
+			if t&LitRun == 0 && t.IsMatch() {
+				if l, _ := t.Match(); l == MinMatch {
 					return true
 				}
 			}
@@ -174,13 +174,13 @@ func hasShortMatch(pc *parsed) bool {
 
 // rank returns the keep of ps coding pc in the least side information,
 // best first, ties in ps's order.
-func rank(ps []Params, pc *parsed, keep int) ([]Params, error) {
+func Rank(ps []Params, pc *Parsed, keep int) ([]Params, error) {
 	out, _, err := rankSized(ps, pc, keep)
 	return out, err
 }
 
 // rankSized is rank also returning the best's side information size.
-func rankSized(ps []Params, pc *parsed, keep int) ([]Params, int, error) {
+func rankSized(ps []Params, pc *Parsed, keep int) ([]Params, int, error) {
 	type scored struct {
 		p Params
 		n int
@@ -206,11 +206,11 @@ func rankSized(ps []Params, pc *parsed, keep int) ([]Params, int, error) {
 // came from. It reads about a MiB of plain text, so it judges a stream
 // before AnalyzeStream (and its MaxSide) commit to all of it.
 func Estimate(r io.ReaderAt, size int64, maxK int) (Params, float64, error) {
-	pc, err := parseChunk(r, size, 0, -1, nil, detectSample)
+	pc, err := ParseChunk(r, size, 0, -1, nil, DetectSample)
 	if err != nil {
 		return Params{}, 0, err
 	}
-	p, err := fit(pc, maxK)
+	p, err := Fit(pc, maxK)
 	if err != nil {
 		return Params{}, 0, err
 	}

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/W-Floyd/go-rankflate/internal/core"
 	gzip "github.com/W-Floyd/go-rapidgzip"
 )
 
@@ -63,12 +64,12 @@ type spikeRun struct {
 func runSpike(t testing.TB, comp []byte, end int64, p Params) spikeRun {
 	var st Stats
 	t0 := time.Now()
-	side, pc, err := analyze(p, bytes.NewReader(comp), int64(len(comp)), 0, -1, nil, &st)
+	side, pc, err := core.AnalyzeChunk(p, bytes.NewReader(comp), int64(len(comp)), 0, -1, nil, &st)
 	if err != nil {
 		t.Fatalf("%v: %v", p, err)
 	}
 	ta := time.Since(t0)
-	plain := pc.buf[pc.window:]
+	plain := pc.Buf[pc.Window:]
 	var out bytes.Buffer
 	t0 = time.Now()
 	err = Rebuild(p, side, plain, nil, &out)
@@ -128,11 +129,11 @@ func TestSpike(t *testing.T) {
 		if *spikeRaw != "" {
 			os.WriteFile(filepath.Join(*spikeRaw, name+".raw"), comp, 0o644)
 		}
-		pc, err := parseChunk(bytes.NewReader(comp), int64(len(comp)), 0, -1, nil, detectSample)
+		pc, err := core.ParseChunk(bytes.NewReader(comp), int64(len(comp)), 0, -1, nil, core.DetectSample)
 		if err != nil {
 			t.Fatal(err)
 		}
-		fp, err := fit(pc, 1<<16)
+		fp, err := core.Fit(pc, 1<<16)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -161,7 +162,7 @@ func TestSpike(t *testing.T) {
 		st := best.st
 		plain := float64(len(chain.plain))
 		mb := func(d time.Duration) float64 { return plain / 1e6 / d.Seconds() }
-		mbits := st.Bits[catMatchDecision] + st.Bits[catLength] + st.Bits[catDist]
+		mbits := st.Bits[core.CatMatchDecision] + st.Bits[core.CatLength] + st.Bits[core.CatDist]
 		total := 0.0
 		for _, x := range st.Bits {
 			total += x
@@ -169,8 +170,8 @@ func TestSpike(t *testing.T) {
 		storedPct := 100 * float64(st.StoredBytes) / plain
 		fmt.Printf("| %s | %d | %.1f | %s | %s%.3f | %.3f | %.4f | %.1f | %d/%d | %.0f | %.0f | %.0f | %.0f |\n",
 			strings.TrimSuffix(strings.TrimSuffix(name, ".gz"), ".zz"), len(comp)/1024, storedPct, short(fp), row,
-			pct(or.side, len(comp)), mbits/float64(max(1, st.Matches)), st.Bits[catLitDecision]/float64(max(1, st.Literals)),
-			100*st.Bits[catHeader]/total, st.HeadersPredicted, st.Dynamic, mb(k32.ana), mb(k32.rebld), mb(chain.ana), mb(chain.rebld))
+			pct(or.side, len(comp)), mbits/float64(max(1, st.Matches)), st.Bits[core.CatLitDecision]/float64(max(1, st.Literals)),
+			100*st.Bits[core.CatHeader]/total, st.HeadersPredicted, st.Dynamic, mb(k32.ana), mb(k32.rebld), mb(chain.ana), mb(chain.rebld))
 	}
 }
 
