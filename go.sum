@@ -1,6 +1,2 @@
-github.com/W-Floyd/go-rapidgzip v0.0.0-20261218083427-cd8b52b317d6 h1:LZUQCOE6Co6DKA4gLkWF8n14saoQTptVvGEOOUa2iwg=
-github.com/W-Floyd/go-rapidgzip v0.0.0-20261218083427-cd8b52b317d6/go.mod h1:Ja4ODUyMG+NPq8KmAAIkcXGmF1HVK/R6BoNozZzOKtU=
-github.com/W-Floyd/go-rapidgzip v0.0.0-20261218141006-e4358bf95d0e h1:AZrfYDFfSTuYz7NYOaOyKIYgz2er9pI06BE6HvJoKPs=
-github.com/W-Floyd/go-rapidgzip v0.0.0-20261218141006-e4358bf95d0e/go.mod h1:Ja4ODUyMG+NPq8KmAAIkcXGmF1HVK/R6BoNozZzOKtU=
-github.com/W-Floyd/go-rapidgzip v0.0.0-20261218150047-5a2d41372afb h1:hZ3QuJpeLBtvba+ZfjCla2VqQdcVNxO7C25FXrSVOJ8=
-github.com/W-Floyd/go-rapidgzip v0.0.0-20261218150047-5a2d41372afb/go.mod h1:Ja4ODUyMG+NPq8KmAAIkcXGmF1HVK/R6BoNozZzOKtU=
+github.com/W-Floyd/go-rapidgzip v0.0.0-20261221214644-29b7df54f57f h1:ewcqeXaWfr/DjJ4a4XgxVrsteSVTYpgyYJfMLx2UCgw=
+github.com/W-Floyd/go-rapidgzip v0.0.0-20261221214644-29b7df54f57f/go.mod h1:Ja4ODUyMG+NPq8KmAAIkcXGmF1HVK/R6BoNozZzOKtU=
