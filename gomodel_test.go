@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"compress/flate"
 	"context"
+	"fmt"
 	"math/rand/v2"
 	"os"
+	"os/exec"
+	"strconv"
 	"testing"
 
 	gzip "github.com/W-Floyd/go-rapidgzip"
@@ -27,10 +30,10 @@ func oldStream(t testing.TB) (comp, plain []byte) {
 	return comp, plain
 }
 
-// TestGoModel requires the encoders the go-table model mimics to be
+// TestModels requires the encoders the registered models mimic to be
 // recognized and coded in almost nothing, whole and cut at every block,
 // and everything else to stay with the zlib family.
-func TestGoModel(t *testing.T) {
+func TestModels(t *testing.T) {
 	pay := testPayloads(t)
 	oc, op := oldStream(t)
 	type row struct {
@@ -38,7 +41,7 @@ func TestGoModel(t *testing.T) {
 		comp      []byte
 		want      []byte
 		model     int
-		table     int
+		table     int // -1 for any
 		maxWhole  int // side information, whole stream
 		maxPerCut int // side information per chunk, every block a chunk
 	}
@@ -51,6 +54,23 @@ func TestGoModel(t *testing.T) {
 		{"flate6", flateAt(t, pay["text"], 6), pay["text"], 0, 0, 1 << 20, 1 << 20},
 		{"flate9", flateAt(t, pay["text"], 9), pay["text"], 0, 0, 1 << 20, 1 << 20},
 	}
+	if _, err := os.Stat(zlibNGLib); err == nil {
+		for _, p := range []string{"text", "mixed"} {
+			rows = append(rows, row{"zlib-ng9-" + p, zlibNGAt(t, pay[p], 9), pay[p], 3, 9, 1200, 2500})
+		}
+	}
+	if _, err := exec.LookPath("libdeflate-gzip"); err == nil {
+		for _, l := range []int{1, 2, 4, 5, 6, 8, 9} {
+			for _, p := range []string{"text", "mixed"} {
+				// Levels 8 and 9 parse mixed alike.
+				tb := l
+				if p == "mixed" && l >= 8 {
+					tb = -1
+				}
+				rows = append(rows, row{fmt.Sprintf("libdeflate%d-%s", l, p), libdeflateAt(t, pay[p], l), pay[p], 2, tb, 80, 1500})
+			}
+		}
+	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
 			starts := blockStarts(t, r.comp)
@@ -59,7 +79,7 @@ func TestGoModel(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if p.Model != r.model || r.model != 0 && p.Table != r.table {
+			if p.Model != r.model || r.model != 0 && r.table >= 0 && p.Table != r.table {
 				t.Fatalf("Detect chose %v, want model %d table %d", p, r.model, r.table)
 			}
 			if n := roundTrip(t, p, comp, r.want, []int64{0, starts[len(starts)-1]}); n > r.maxWhole {
@@ -78,17 +98,51 @@ func TestGoModel(t *testing.T) {
 	}
 }
 
-// TestGoModelStream runs the model through the stream API: chunked at
+const zlibNGLib = "/opt/homebrew/opt/zlib-ng-compat/lib/libz.dylib"
+
+// zlibNGAt compresses in with zlib-ng's compress2 at level, raw deflate.
+func zlibNGAt(t testing.TB, in []byte, level int) []byte {
+	cmd := exec.Command("python3", "-I", "-c", "import ctypes,sys\nz=ctypes.CDLL(sys.argv[1]);d=sys.stdin.buffer.read();n=ctypes.c_ulong(len(d)+len(d)//100+1024);o=ctypes.create_string_buffer(n.value)\nassert z.compress2(o,ctypes.byref(n),d,ctypes.c_ulong(len(d)),int(sys.argv[2]))==0\nsys.stdout.buffer.write(o.raw[:n.value])", zlibNGLib, strconv.Itoa(level))
+	cmd.Stdin = bytes.NewReader(in)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rawDeflate(t, ".zz", out)
+}
+
+// libdeflateAt compresses in with libdeflate-gzip at level, raw deflate.
+func libdeflateAt(t testing.TB, in []byte, level int) []byte {
+	cmd := exec.Command("libdeflate-gzip", "-"+strconv.Itoa(level), "-c")
+	cmd.Stdin = bytes.NewReader(in)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rawDeflate(t, ".gz", out)
+}
+
+// TestModelStream runs the models through the stream API: chunked at
 // 1 MiB and smaller, verified, rebuilt whole and in a range, and
 // deterministic.
-func TestGoModelStream(t *testing.T) {
+func TestModelStream(t *testing.T) {
 	pay := testPayloads(t)
 	oc, op := oldStream(t)
 	ctx := context.Background()
-	for name, c := range map[string]struct{ comp, want []byte }{
-		"new": {flateAt(t, pay["text"], 1), pay["text"]},
-		"old": {oc, op},
-	} {
+	type stream struct {
+		comp, want []byte
+		model      int
+	}
+	streams := map[string]stream{
+		"new": {flateAt(t, pay["text"], 1), pay["text"], 1},
+		"old": {oc, op, 1},
+	}
+	if _, err := exec.LookPath("libdeflate-gzip"); err == nil {
+		for _, l := range []int{1, 6} {
+			streams[fmt.Sprintf("libdeflate%d", l)] = stream{libdeflateAt(t, pay["mixed"], l), pay["mixed"], 2}
+		}
+	}
+	for name, c := range streams {
 		starts := blockStarts(t, c.comp)
 		comp := c.comp[:(starts[len(starts)-1]+7)/8]
 		for _, cs := range []int{20 << 10, 1 << 20} {
@@ -98,7 +152,7 @@ func TestGoModelStream(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s %d: %v", name, cs, err)
 			}
-			if res.Params.Model != 1 {
+			if res.Params.Model != c.model {
 				t.Fatalf("%s %d: parameters %v", name, cs, res.Params)
 			}
 			if _, err := AnalyzeStream(ctx, bytes.NewReader(comp), int64(len(comp)), &bytes.Buffer{}, &side2, o); err != nil || !bytes.Equal(side.Bytes(), side2.Bytes()) {

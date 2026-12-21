@@ -174,7 +174,7 @@ func parseChunk(r io.ReaderAt, size, startBit, endBit int64, window []byte, limi
 func encode(p Params, pc *parsed, st *Stats, fitting, check bool) ([]byte, error) {
 	c := newEncoder(nil, st)
 	m := newModel(p, c, pc.buf, pc.window)
-	defer m.f.release()
+	defer m.release()
 	m.fitting, m.check = fitting, check
 	c.cat = catBlock
 	c.gamma(m.gCount, uint32(len(pc.blocks)))

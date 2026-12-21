@@ -262,7 +262,7 @@ func TestRoundTrip(t *testing.T) {
 			}
 			// Every block a chunk of its own.
 			roundTrip(t, p, comp, s.want, starts)
-			for _, q := range []Params{{K: 1, NiceLength: 3}, {K: 7, MaxLazy: 259, GoodLength: 0, NiceLength: 258, MaxInsert: 3, TooFar: 1, MaxDist: 100}, {Model: modelGoTable}, {Model: modelGoTable, Table: 1}} {
+			for _, q := range []Params{{K: 1, NiceLength: 3}, {K: 7, MaxLazy: 259, GoodLength: 0, NiceLength: 258, MaxInsert: 3, TooFar: 1, MaxDist: 100}, {Model: modelGoTable}, {Model: modelGoTable, Table: 1}, {Model: modelLibdeflate, Table: 1}, {Model: modelLibdeflate, Table: 6}, {Model: modelLibdeflate, Table: 9}, {Model: modelZlibNGSlow, Table: 9}} {
 				roundTrip(t, q, comp, s.want, randomCuts(r, starts, 3))
 			}
 		})
@@ -287,15 +287,7 @@ func detectAll(t *testing.T, comp []byte) Params {
 			t.Fatal(err)
 		}
 	}
-	if mok {
-		view := pc.prefix(detectSample / 4)
-		a, aerr := encode(mp, view, nil, true, false)
-		b, berr := encode(ps[0], view, nil, true, false)
-		if aerr == nil && berr == nil && len(a) < len(b) {
-			return mp
-		}
-	}
-	return ps[0]
+	return settle(pc, ps, 4096, 1, detectSample, mp, mok)[0]
 }
 
 // TestRebuildRejects requires errors for side information that does not

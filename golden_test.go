@@ -17,8 +17,8 @@ var goldenUpdate = flag.Bool("golden.update", false, "rewrite testdata/golden fr
 // goldenNames are the corpus streams kept as golden vectors: one per
 // encoder family and block mix.
 var goldenNames = []string{
-	"vec/gzip1", "vec/gzip6", "vec/gzip9", "vec/pigz6", "vec/zlib-ng1", "vec/zlib-ng6",
-	"vec/libdeflate-gzip9", "vec/7zz5", "vec/flate0", "vec/flate9", "short/flate6", "empty/flate6",
+	"vec/gzip1", "vec/gzip6", "vec/gzip9", "vec/pigz6", "vec/zlib-ng1", "vec/zlib-ng6", "vec/zlib-ng9",
+	"vec/libdeflate-gzip1", "vec/libdeflate-gzip6", "vec/libdeflate-gzip9", "vec/7zz5", "vec/flate0", "vec/flate9", "short/flate6", "empty/flate6",
 }
 
 const goldenChunk = 4 << 10

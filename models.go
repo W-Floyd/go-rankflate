@@ -34,7 +34,7 @@ type blockCoder interface {
 
 // models are the registered models, by ID from 1; model 0 is the zlib
 // family.
-var models = []Model{goTableModel{}}
+var models = []Model{goTableModel{}, libdeflateModel{}, zlibNGSlowModel{}}
 
 func modelByID(id int) Model {
 	for _, m := range models {

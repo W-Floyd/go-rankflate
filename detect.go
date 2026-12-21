@@ -118,21 +118,37 @@ func halve(pc *parsed, maxK, n, sample int) ([]Params, error) {
 			return nil, err
 		}
 	}
+	return settle(pc, ps, maxK, n, sample, mp, mok), nil
+}
+
+// settle finishes a ranking of the zlib family, ps: a variant of its best
+// with its own search races it, K is capped at maxK, and a registered
+// model that fit, mp, races the best.
+func settle(pc *parsed, ps []Params, maxK, n, sample int, mp Params, mok bool) []Params {
+	// A variant of the fit with its own search, which MaxK cannot cap; it
+	// must win clearly, the sample being short for so deep a search.
+	if vp, ok := zlibNGSlowFor(ps[0]); ok && maxK >= ps[0].K {
+		view := pc.prefix(sample / 4)
+		a, errA := encode(vp, view, nil, true, false)
+		b, errB := encode(ps[0], view, nil, true, false)
+		if errA == nil && errB == nil && 4*len(a) < 3*len(b) {
+			ps = append([]Params{vp}, ps...)[:max(n, 1)]
+		}
+	}
 	for i := range ps {
-		ps[i].K = min(ps[i].K, maxK)
+		if ps[i].Model == 0 {
+			ps[i].K = min(ps[i].K, maxK)
+		}
 	}
 	if mok {
 		view := pc.prefix(sample / 4)
-		a, err := encode(mp, view, nil, true, false)
-		if err != nil {
-			return ps, nil
-		}
-		b, err := encode(ps[0], view, nil, true, false)
-		if err == nil && len(a) < len(b) {
+		a, errA := encode(mp, view, nil, true, false)
+		b, errB := encode(ps[0], view, nil, true, false)
+		if errA == nil && errB == nil && len(a) < len(b) {
 			ps = append([]Params{mp}, ps...)[:max(n, 1)]
 		}
 	}
-	return ps, nil
+	return ps
 }
 
 // prune drops the candidates that never emit a match of length 3, when pc

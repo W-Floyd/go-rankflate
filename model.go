@@ -154,7 +154,7 @@ type model struct {
 	cLong258   prob
 	cTrailZero prob
 	cHdrPred   prob
-	tb         treeBuilder
+	tb         *treeBuilder // zlib's, made when a header is first coded
 	fitting    bool
 	// check decodes each hop count back as the decoder will, the one step
 	// of the distance coding the two sides do differently.
@@ -162,6 +162,23 @@ type model struct {
 	hdrBuf []byte
 	// mc codes the blocks of a registered model (Params.Model != 0).
 	mc blockCoder
+	// tp, if set, predicts the tokens in place of the search over the
+	// chains, which then serve only to code the distances it misses.
+	tp tokenPredictor
+	// slow selects zlib-ng's longest_match_slow for the search.
+	slow bool
+	// hdr, if set, predicts a dynamic block's header in place of zlib's.
+	hdr func(dst []byte, final bool, toks []gzip.Token) ([]byte, int)
+}
+
+// A tokenPredictor is an encoder's match finder replayed over the plain
+// text, its state following the tokens coded.
+type tokenPredictor interface {
+	// lookup is the encoder's match at i, length 0 for none, as its search
+	// there, which it records, finds it.
+	lookup(i int) (length, dist int)
+	// took is told of the token at i, l bytes long: 1 for a literal.
+	took(i, l int)
 }
 
 func newModel(p Params, c *coder, buf []byte, window int) *model {
@@ -209,10 +226,24 @@ func b2i(b bool) int {
 	return 0
 }
 
+// release returns the model's tables for reuse.
+func (m *model) release() {
+	m.f.release()
+	if r, ok := m.tp.(interface{ release() }); ok {
+		r.release()
+	}
+}
+
 // search is the predictor's match at i among k candidates, if longer than
 // from.
 func (m *model) search(i, k, from int) (int, int, bool) {
-	l, d, ex := m.f.best(i, k, m.pp.NiceLength, from)
+	var l, d int
+	ex := false
+	if m.slow {
+		l, d = m.f.bestSlow(i, k, m.pp.NiceLength, from)
+	} else {
+		l, d, ex = m.f.best(i, k, m.pp.NiceLength, from)
+	}
 	if m.pp.TooFar > 0 && l == minMatch && d > m.pp.TooFar || l < m.pp.MinLength {
 		return 0, 0, false
 	}
@@ -222,6 +253,15 @@ func (m *model) search(i, k, from int) (int, int, bool) {
 // predict inserts i and returns the predicted match there and the kind of
 // prediction.
 func (m *model) predict(i int) (length, dist, kind int, exhausted bool) {
+	if m.tp != nil {
+		length, dist = m.tp.lookup(i)
+		m.f.insert(i)
+		m.hashed = i + 1
+		if length < minMatch {
+			return 0, 0, kindNone, false
+		}
+		return length, dist, kindMatch, false
+	}
 	if m.cachePos == i {
 		length, dist, exhausted = m.cacheLen, m.cacheDist, m.cacheExhausted
 	} else {
@@ -284,6 +324,12 @@ func (m *model) codeBlock(b *blk, padBits uint8) error {
 	if m.mc != nil {
 		return m.mc.codeBlock(b)
 	}
+	return m.codeHuffman(b)
+}
+
+// codeHuffman codes a Huffman block's token count, tokens and header.
+func (m *model) codeHuffman(b *blk) error {
+	c := m.c
 	c.cat = catBlock
 	n := len(b.tokens)
 	if c.bit(&m.cCountEq, b2i(n != m.prevCount)) == 0 {
@@ -383,6 +429,9 @@ func (m *model) token(act gzip.Token) (gzip.Token, error) {
 		if c.stats != nil {
 			c.stats.Literals++
 		}
+		if m.tp != nil {
+			m.tp.took(i, 1)
+		}
 		m.pos++
 		m.prevMatch = 0
 		return gzip.LiteralToken(f.buf[i]), nil
@@ -481,6 +530,9 @@ func (m *model) token(act gzip.Token) (gzip.Token, error) {
 			c.stats.LenExact++
 		}
 	}
+	if m.tp != nil {
+		m.tp.took(i, l)
+	}
 	if m.pp.MaxInsert == 0 || l <= m.pp.MaxInsert {
 		f.insertRun(i+1, i+l)
 	} else if f.ng {
@@ -507,7 +559,16 @@ func (m *model) mismatch(i int) error {
 func (m *model) codeHeader(b *blk) error {
 	c := m.c
 	c.cat = catHeader
-	pred, pn := m.tb.zlibHeader(m.hdrBuf, b.final, b.tokens)
+	var pred []byte
+	var pn int
+	if m.hdr != nil {
+		pred, pn = m.hdr(m.hdrBuf, b.final, b.tokens)
+	} else {
+		if m.tb == nil {
+			m.tb = new(treeBuilder)
+		}
+		pred, pn = m.tb.zlibHeader(m.hdrBuf, b.final, b.tokens)
+	}
 	m.hdrBuf = pred
 	return m.codeHeaderWith(b, pred, pn)
 }

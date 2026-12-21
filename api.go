@@ -129,7 +129,7 @@ func rebuild(side, plain, window []byte, w io.Writer) (Params, error) {
 
 	c := newDecoder(payload)
 	m := newModel(p, c, buf, len(window))
-	defer m.f.release()
+	defer m.release()
 	nb, ok := c.gamma(m.gCount, 0)
 	if !ok || uint64(nb) > uint64(len(plain))+uint64(len(payload))*4096+16 {
 		return p, errSide
