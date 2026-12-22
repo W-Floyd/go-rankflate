@@ -35,6 +35,11 @@ const Version = core.Version
 // Options.MaxSide.
 var ErrTooCostly = core.ErrTooCostly
 
+// ErrPriorTooCostly is an ErrTooCostly of one of Options.Priors, where
+// Detect finds other parameters: the stream may do without Priors, both
+// outputs written anew.
+var ErrPriorTooCostly = core.ErrPriorTooCostly
+
 // ErrChunkTooLarge is a chunk past Options.MaxChunk.
 var ErrChunkTooLarge = core.ErrChunkTooLarge
 

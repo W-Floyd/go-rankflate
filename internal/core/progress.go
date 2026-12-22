@@ -93,6 +93,14 @@ func (p *Progress) start(ph Phase, total int64) {
 	}
 }
 
+// restart takes back the counts of chunks given out; Done and what is
+// decoded, which only grow, stay.
+func (p *Progress) restart() {
+	for _, c := range []*atomic.Int64{&p.chunksDone, &p.inFlight, &p.waiting, &p.busy, &p.side, &p.stored} {
+		c.Store(0)
+	}
+}
+
 func (p *Progress) setPhase(ph Phase) {
 	if p == nil {
 		return

@@ -55,7 +55,10 @@ err = rankflate.RebuildChunks(ctx, &x, from, to, window, plainR, sideR, w, nil)
   and at equal CPU a capped replay gives a third of its side information.
 - **Judging a stream first.** `Estimate` fits the parameters on the first
   MiB and forecasts the side information's share; `MaxSide` stops a full
-  analysis as soon as it passes a bound.
+  analysis as soon as it passes a bound. A `Priors` entry that turns out
+  not to suit the stream is dropped for Detect's fit within the first
+  16 MiB; past that, `MaxSide` gives `ErrPriorTooCostly`, worth a retry
+  without `Priors`.
 - **Progress, cancellation.** `Options.Progress` is a `*Progress` to poll
   (`Snapshot`: phase, bytes done of total, chunks, busy workers); the
   context cancels. A chunk's plain text that its tokens or the stream's

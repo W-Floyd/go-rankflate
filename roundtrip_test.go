@@ -868,20 +868,34 @@ func TestPriors(t *testing.T) {
 	fit, _, _ := analyze(gz("-6", text[:600<<10]), nil)
 	six := Prior{Params: fit.Params, Share: fit.Share}
 	one := Prior{Params: ZlibParams(1, 0)}
+	// Bad priors the sample does not give away: a search cut short, offered
+	// with a share that admits it, and one that costs nothing on a start
+	// without matches.
+	short := Prior{Params: ZlibParams(6, 4), Share: 1}
+	noise := make([]byte, 900<<10)
+	rng := rand.New(rand.NewPCG(7, 8))
+	for i := range noise {
+		noise[i] = byte(' ' + rng.IntN(64))
+	}
+	late := gz("-6", slices.Concat(noise, testText(t, 3<<20)))
+	lateShort := Prior{Params: ZlibParams(6, 4), Share: 0.001}
 	for _, tt := range []struct {
 		name      string
 		comp      []byte
 		priors    []Prior
 		adapt     int
 		fromPrior bool
+		maxSide   float64
 	}{
-		{"same encoder", gz("-6", text[600<<10:]), []Prior{six}, 0, true},
-		{"another level", gz("-1", text[600<<10:]), []Prior{six}, 0, false},
-		{"the second fits", gz("-6", text[600<<10:]), []Prior{one, six}, 0, true},
-		{"adapt past 1", gz("-6", text[600<<10:]), []Prior{six}, 3, false},
+		{"same encoder", gz("-6", text[600<<10:]), []Prior{six}, 0, true, 0},
+		{"another level", gz("-1", text[600<<10:]), []Prior{six}, 0, false, 0},
+		{"the second fits", gz("-6", text[600<<10:]), []Prior{one, six}, 0, true, 0},
+		{"adapt past 1", gz("-6", text[600<<10:]), []Prior{six}, 3, false, 0},
+		{"dropped at MaxSide", gz("-6", text), []Prior{short}, 0, false, 0.05},
+		{"dropped past its share", late, []Prior{lateShort}, -1, false, 0},
 	} {
 		var fitted []Prior
-		res, plain, side := analyze(tt.comp, &Options{Priors: tt.priors, Adapt: tt.adapt, Fitted: func(p Prior) { fitted = append(fitted, p) }})
+		res, plain, side := analyze(tt.comp, &Options{Priors: tt.priors, Adapt: tt.adapt, MaxSide: tt.maxSide, MaxSideAfter: 1, ChunkSize: 64 << 10, Fitted: func(p Prior) { fitted = append(fitted, p) }})
 		if res.FromPrior != tt.fromPrior || tt.fromPrior && res.Params != six.Params {
 			t.Errorf("%s: from prior %v (%v), want %v", tt.name, res.FromPrior, res.Params, tt.fromPrior)
 		}
@@ -894,5 +908,30 @@ func TestPriors(t *testing.T) {
 			t.Errorf("%s: rebuild: %v", tt.name, err)
 		}
 		t.Logf("%s: %d bytes of side information, share %.5f", tt.name, res.Index.Side, res.Share)
+		if tt.fromPrior {
+			continue
+		}
+		// A prior passed over or dropped leaves no trace in either output.
+		_, plain2, side2 := analyze(tt.comp, &Options{Adapt: tt.adapt, ChunkSize: 64 << 10})
+		if !bytes.Equal(plain, plain2) || !bytes.Equal(side, side2) {
+			t.Errorf("%s: output differs from an analysis without priors", tt.name)
+		}
+	}
+	defer func(n int64) { core.TestPriorTrial = n }(core.TestPriorTrial)
+	core.TestPriorTrial = 1
+	comp := gz("-6", text)
+	for _, tt := range []struct {
+		prior Prior
+		err   error
+		not   error
+	}{
+		{short, ErrPriorTooCostly, nil},
+		{Prior{Params: fit.Params, Share: 1}, ErrTooCostly, ErrPriorTooCostly}, // Detect's own choice
+	} {
+		_, err := AnalyzeStream(ctx, bytes.NewReader(comp), int64(len(comp)), io.Discard, io.Discard,
+			&Options{Priors: []Prior{tt.prior}, MaxSide: 1e-5, MaxSideAfter: 100 << 10, ChunkSize: 64 << 10})
+		if !errors.Is(err, tt.err) || !errors.Is(err, ErrTooCostly) || tt.not != nil && errors.Is(err, tt.not) {
+			t.Errorf("past the trial, prior %v: %v", tt.prior.Params, err)
+		}
 	}
 }

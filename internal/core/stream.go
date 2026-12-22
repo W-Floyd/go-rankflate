@@ -33,13 +33,18 @@ type Options struct {
 	// of its sample they cost there (Result.Share). The first costing at
 	// most PriorSlack times that share (0: 1.2), plus a tenth of a percent,
 	// is the stream's, and Detect is skipped: one encode of the start
-	// against Detect's dozens.
+	// against Detect's dozens. If the stream then costs over twice that
+	// share, plus a percent, or passes MaxSide, Detect runs after all: when
+	// it finds other parameters the analysis starts over with them, as if
+	// there were no Priors. Past the first 16 MiB of the stream, whose side
+	// information is held back for this, it cannot, and passing MaxSide is
+	// ErrPriorTooCostly.
 	Priors     []Prior
 	PriorSlack float64
 	// Fitted, if set, is called once Detect has fitted the stream's
 	// parameters, before its chunks are analyzed, with the share of the
 	// start they cost: for a caller to offer them as a Prior to streams
-	// analyzed alongside. Not called for Params or a prior taken.
+	// analyzed alongside. Not called for Params or a prior kept.
 	Fitted func(Prior)
 	// Params, if set, skip Detect; MaxK caps the K Detect fits (0: 4096),
 	// keeping the level it found. Replaying a shorter search than the
@@ -73,7 +78,7 @@ type Options struct {
 	// Progress, if set, is kept up to date for the caller to poll.
 	Progress *Progress
 
-	fromPrior bool // set by streamParams
+	fromPrior bool // set by analyzeStream
 	// Adapt chooses parameters chunk by chunk. By default (0) a chunk
 	// keeps the stream's unless they code it badly, at over 1% of its
 	// bytes and over 4× what Detect's sample cost: then it is fitted afresh
@@ -111,6 +116,11 @@ type Analyzed struct {
 // ErrTooCostly is AnalyzeStream giving up: the side information passed
 // Options.MaxSide.
 var ErrTooCostly = errors.New("rankflate: side information too costly")
+
+// ErrPriorTooCostly is an ErrTooCostly of one of Options.Priors, where
+// Detect finds other parameters: the stream may do without Priors, both
+// outputs written anew.
+var ErrPriorTooCostly = fmt.Errorf("%w with a prior's parameters", ErrTooCostly)
 
 // ErrChunkTooLarge is a chunk past Options.MaxChunk.
 var ErrChunkTooLarge = errors.New("rankflate: chunk too large")
@@ -175,6 +185,41 @@ type Prior struct {
 // priorFloor is the share a prior may cost past its own, whatever its own.
 const priorFloor = 0.001
 
+// A prior is judged on the stream's chunks from priorJudge bytes of it on:
+// a passing dear stretch is not the encoder. TestPriorTrial is how much of
+// the stream it is on trial for, the side information held in memory.
+const priorJudge = 1 << 20
+
+var TestPriorTrial int64 = 16 << 20
+
+// fitted is what streamParams finds.
+type fitted struct {
+	ps    []Params
+	share float64
+}
+
+// errRefit abandons a prior on trial for the parameters Detect fitted.
+type errRefit struct{ fit fitted }
+
+func (*errRefit) Error() string { return "rankflate: the prior does not suit the stream" }
+
+// restartWriter passes on what is written, less the first skip bytes.
+type restartWriter struct {
+	w             io.Writer
+	written, skip int64
+}
+
+func (w *restartWriter) Write(b []byte) (int, error) {
+	k := int(min(w.skip, int64(len(b))))
+	w.skip -= int64(k)
+	if k == len(b) {
+		return k, nil
+	}
+	n, err := w.w.Write(b[k:])
+	w.written += int64(n)
+	return k + n, err
+}
+
 type anaJob struct {
 	k          int
 	start, end int64 // bits: the first block's start, the last's end
@@ -207,7 +252,15 @@ type anaJob struct {
 func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side io.Writer, o *Options) (*Result, error) {
 	opt := o.get()
 	opt.Progress.start(PhaseDetecting, size)
-	res, err := analyzeStream(ctx, r, size, plain, side, &opt)
+	pw := &restartWriter{w: plain}
+	res, err := analyzeStream(ctx, r, size, pw, side, &opt, nil)
+	if re := (*errRefit)(nil); errors.As(err, &re) {
+		// No side information or checkpoint is out yet; plain text is.
+		pw.skip = pw.written
+		opt.Progress.restart()
+		opt.Priors, opt.Resume = nil, nil
+		res, err = analyzeStream(ctx, r, size, pw, side, &opt, &re.fit)
+	}
 	var end int64
 	if err == nil {
 		end = res.Index.End
@@ -216,20 +269,27 @@ func AnalyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 	return res, err
 }
 
-func analyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side io.Writer, o *Options) (*Result, error) {
+// analyzeStream is AnalyzeStream with parameters fit, or if nil those
+// streamParams finds.
+func analyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side io.Writer, o *Options, fit *fitted) (*Result, error) {
 	opt := *o
 	pr := opt.Progress
-	var ps []Params
-	var base float64
-	var err error
-	if !opt.Pool.do(ctx, func() { ps, base, err = streamParams(r, size, &opt) }) {
-		return nil, context.Cause(ctx)
+	if fit == nil {
+		fit = new(fitted)
+		var err error
+		if !opt.Pool.do(ctx, func() { *fit, opt.fromPrior, err = streamParams(r, size, &opt) }) {
+			return nil, context.Cause(ctx)
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
-	if err != nil {
-		return nil, err
+	ps, base := fit.ps, fit.share
+	p := ps[0]
+	if o.Fitted != nil && o.Params == nil && !opt.fromPrior {
+		o.Fitted(Prior{p, base})
 	}
 	pr.setPhase(PhaseAnalyzing)
-	p := ps[0]
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
@@ -267,30 +327,10 @@ func analyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 		defer close(collected)
 		x := &res.Index
 		failed := false
-		for j := range order {
-			<-j.done
-			<-reorder
-			pr.waiting.Add(-1)
-			if failed {
-				continue
-			}
-			err := j.err
-			if err == nil {
-				x.Chunks = append(x.Chunks, Chunk{Plain: x.Plain, Side: x.Side, Byte: j.start >> 3, LeadBits: uint8(j.start & 7)})
-				_, err = side.Write(j.side)
-				x.Side += int64(len(j.side))
-				x.Plain += j.plain
-				x.End = j.ownedEnd
-				res.Stored += j.stored
-				res.Adapted += B2i(j.adapted)
-			}
-			if err == nil && opt.MaxSide > 0 && x.End >= opt.MaxSideAfter && float64(x.Side) > opt.MaxSide*float64(x.End) {
-				err = fmt.Errorf("%w: %d bytes for the first %d of the stream", ErrTooCostly, x.Side, x.End)
-			}
-			if err != nil {
-				cancel(err)
-				failed = true
-				continue
+		// commit gives out a chunk's analysis, x.End being end after it.
+		commit := func(j *anaJob, end int64) error {
+			if _, err := side.Write(j.side); err != nil {
+				return err
 			}
 			if opt.Checkpoint != nil && !j.resumed {
 				opt.Checkpoint(p, j.k, Analyzed{j.start, j.end, j.side, j.adapted})
@@ -299,7 +339,81 @@ func analyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 			pr.side.Add(int64(len(j.side)))
 			pr.stored.Add(j.stored)
 			if j.end >= 0 { // the last chunk's end is Done's only at finish
-				pr.advance(x.End)
+				pr.advance(end)
+			}
+			return nil
+		}
+		// unproven: Detect may still find better than the prior in use.
+		unproven, trial := opt.fromPrior, opt.fromPrior
+		var held []*anaJob
+		release := func() (err error) {
+			for _, h := range held {
+				if err == nil {
+					err = commit(h, h.ownedEnd)
+				}
+			}
+			held, trial = nil, false
+			return err
+		}
+		take := func(j *anaJob) error {
+			if j.err != nil {
+				return j.err
+			}
+			x.Chunks = append(x.Chunks, Chunk{Plain: x.Plain, Side: x.Side, Byte: j.start >> 3, LeadBits: uint8(j.start & 7)})
+			x.Side += int64(len(j.side))
+			x.Plain += j.plain
+			x.End = j.ownedEnd
+			res.Stored += j.stored
+			res.Adapted += B2i(j.adapted)
+
+			costly := opt.MaxSide > 0 && x.End >= opt.MaxSideAfter && float64(x.Side) > opt.MaxSide*float64(x.End)
+			tooCostly := ErrTooCostly
+			if unproven && (costly || trial && x.End >= priorJudge && float64(x.Side) > (2*base+0.01)*float64(x.End)) {
+				var f fitted
+				var err error
+				o := opt
+				o.Priors = nil
+				if !opt.Pool.do(ctx, func() { f, _, err = streamParams(r, size, &o) }) {
+					return context.Cause(ctx)
+				}
+				switch {
+				case err != nil:
+					return err
+				case f.ps[0] == p:
+					unproven = false
+				case trial:
+					return &errRefit{f}
+				default:
+					tooCostly = ErrPriorTooCostly
+				}
+			}
+			if !costly && trial && unproven && x.End < TestPriorTrial {
+				held = append(held, j)
+				return nil
+			}
+			if err := release(); err != nil {
+				return err
+			}
+			if costly {
+				return fmt.Errorf("%w: %d bytes for the first %d of the stream", tooCostly, x.Side, x.End)
+			}
+			return commit(j, x.End)
+		}
+		for j := range order {
+			<-j.done
+			<-reorder
+			pr.waiting.Add(-1)
+			if failed {
+				continue
+			}
+			if err := take(j); err != nil {
+				cancel(err)
+				failed = true
+			}
+		}
+		if !failed && ctx.Err() == nil {
+			if err := release(); err != nil {
+				cancel(err)
 			}
 		}
 	}()
@@ -363,12 +477,12 @@ func analyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 const reorderChunks = 16
 
 // streamParams returns the stream's parameters, the best first (with
-// Adapt > 1, Detect's best Adapt), and the share of its sample's bytes the
-// best cost.
-func streamParams(r io.ReaderAt, size int64, o *Options) ([]Params, float64, error) {
+// Adapt > 1, Detect's best Adapt), the share of its sample's bytes the best
+// cost, and whether they are one of o.Priors.
+func streamParams(r io.ReaderAt, size int64, o *Options) (fitted, bool, error) {
 	pc, err := ParseChunk(r, size, 0, -1, nil, DetectSample)
 	if err != nil {
-		return nil, 0, err
+		return fitted{}, false, err
 	}
 	// The baseline is the start's: a sample spanning a change of encoder
 	// would raise it past the chunks the change made costly.
@@ -376,24 +490,19 @@ func streamParams(r io.ReaderAt, size int64, o *Options) ([]Params, float64, err
 	var ps []Params
 	if o.Params != nil {
 		if !o.Params.Valid() {
-			return nil, 0, fmt.Errorf("rankflate: invalid params %v", *o.Params)
+			return fitted{}, false, fmt.Errorf("rankflate: invalid params %v", *o.Params)
 		}
 		ps = []Params{*o.Params}
 	} else if p, share, ok := tryPriors(head, o); ok {
-		o.fromPrior = true
-		return []Params{p}, share, nil
+		return fitted{[]Params{p}, share}, true, nil
 	} else if ps, err = fitRanked(pc, o.MaxK, max(1, o.Adapt)); err != nil {
-		return nil, 0, err
+		return fitted{}, false, err
 	}
 	side, err := encode(ps[0], head, nil, true, false)
 	if err != nil {
-		return nil, 0, err
+		return fitted{}, false, err
 	}
-	share := float64(len(side)) / float64(max(1, compressedBytes(head)))
-	if o.Fitted != nil && o.Params == nil {
-		o.Fitted(Prior{ps[0], share})
-	}
-	return ps, share, nil
+	return fitted{ps, float64(len(side)) / float64(max(1, compressedBytes(head)))}, false, nil
 }
 
 // tryPriors returns the first of o.Priors that codes head within its
@@ -612,7 +721,7 @@ func splitStream(ctx context.Context, r io.ReaderAt, size int64, o *Options, pla
 			return err
 		}
 		read += int64(len(pl))
-		pr.decodedPlain.Store(read)
+		pr.raise(&pr.decodedPlain, read)
 		pr.raise(&pr.decodedCompressed, b.EndBit>>3)
 		if j == nil {
 			j = &anaJob{start: b.StartBit, pc: newParsed(nil, est), done: make(chan struct{})}
