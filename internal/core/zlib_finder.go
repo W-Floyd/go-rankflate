@@ -34,11 +34,19 @@ type Finder struct {
 	early   bool // zlib-ng's early exit
 	// logging records writes in undo, for a dry run.
 	logging bool
+	noting  bool // logging, or far is set
 	undo    []finderUndo
 	// skipZero: buf[0] is never a candidate, as zlib's window index 0
 	// (its "no entry"), the stream's first byte, is not. Model 0 predates
 	// it.
 	SkipZero bool
+	// far serves the long walks, made once their entries, farWork, add up to
+	// farWorth a byte; 0 if it cannot, or searches are shallow.
+	far      *farChains
+	farWorth int
+	farWork  int
+	farSince int  // where counting farWork began
+	farDue   bool // wanted, but not during a dry run
 }
 
 // lo is the farthest candidate at i, exclusive.
@@ -63,6 +71,8 @@ func NewFinder(buf []byte, maxDist int, ng bool) *Finder {
 		f = &Finder{Head: make([]int32, 1<<bits), prev: make([]uint16, WindowSize)}
 	}
 	f.Buf, f.maxDist, f.ng, f.hashLen, f.early, f.SkipZero = buf, maxDist, ng, 3, false, false
+	f.farWorth, f.farWork, f.farSince, f.farDue = 0, 0, 0, false
+	f.noting = false
 	if ng {
 		f.hashLen = 4
 	}
@@ -78,6 +88,10 @@ const noPos = -1 << 30
 // release returns the finder's tables for reuse.
 func (f *Finder) release() {
 	f.Buf = nil
+	if f.far != nil {
+		farPool.Put(f.far)
+		f.far = nil
+	}
 	finderPools[B2i(f.ng)].Put(f)
 }
 
@@ -94,19 +108,35 @@ func (f *Finder) Insert(i int) {
 	if i+f.hashLen > len(f.Buf) {
 		return
 	}
-	f.link(i, f.Hash(i))
+	h := f.Hash(i)
+	if f.noting {
+		f.note(i, h)
+	}
+	f.link(i, h)
 }
 
+// link puts i on chain h, after note if noting is set.
 func (f *Finder) link(i int, h uint32) {
 	d := i - int(f.Head[h])
 	if d > WindowSize {
 		d = 0
 	}
-	if f.logging {
-		f.undo = append(f.undo, finderUndo{h, f.Head[h], f.prev[i&Wmask]})
-	}
 	f.prev[i&Wmask] = uint16(d)
 	f.Head[h] = int32(i)
+}
+
+// note logs what linking i overwrites, and links it on the far chains.
+func (f *Finder) note(i int, h uint32) {
+	if f.logging {
+		u := finderUndo{h: h, head: f.Head[h], prev: f.prev[i&Wmask]}
+		if f.far != nil {
+			u.seq = f.far.seq[i&Wmask]
+		}
+		f.undo = append(f.undo, u)
+	}
+	if f.far != nil {
+		f.far.link(f.Buf, i, h, f.logging)
+	}
 }
 
 // finderUndo is a link's previous values: head[h], and the ring slot of
@@ -115,14 +145,23 @@ type finderUndo struct {
 	h    uint32
 	head int32
 	prev uint16
+	seq  uint16 // farChains'
 }
 
-// mark starts logging the tables' writes; done stops, undoing them unless
-// keep.
-func (f *Finder) mark() { f.logging, f.undo = true, f.undo[:0] }
+// mark starts logging the tables' writes, the positions below i inserted;
+// done stops, undoing them unless keep.
+func (f *Finder) mark(i int) {
+	if f.farDue {
+		f.makeFar(i)
+	}
+	f.logging, f.noting, f.undo = true, true, f.undo[:0]
+	if f.far != nil {
+		f.far.undo = f.far.undo[:0]
+	}
+}
 
 func (f *Finder) done(keep bool) {
-	f.logging = false
+	f.logging, f.noting = false, f.far != nil
 	if keep {
 		return
 	}
@@ -131,6 +170,13 @@ func (f *Finder) done(keep bool) {
 		i := int(f.Head[u.h]) // the position this link inserted
 		f.prev[i&Wmask] = u.prev
 		f.Head[u.h] = u.head
+		if f.far != nil {
+			f.far.seq[i&Wmask] = u.seq
+			f.far.count[u.h]--
+		}
+	}
+	if f.far != nil {
+		f.far.unlink()
 	}
 }
 
@@ -140,15 +186,23 @@ func (f *Finder) insertRun(a, b int) {
 	if a >= b {
 		return
 	}
+	noting := f.noting
 	if f.ng {
 		for j := a; j < b; j++ {
-			f.link(j, f.Hash(j))
+			h := f.Hash(j)
+			if noting {
+				f.note(j, h)
+			}
+			f.link(j, h)
 		}
 		return
 	}
 	h := f.Hash(a)
 	buf := f.Buf
 	for j := a; ; {
+		if noting {
+			f.note(j, h)
+		}
 		f.link(j, h)
 		if j++; j >= b {
 			return
@@ -213,7 +267,23 @@ func (f *Finder) best(i, k, nice, from int) (length, dist int, exhausted bool) {
 	if f.early {
 		return f.bestEarly(i, k, nice, bestLen, c)
 	}
-	bestLen, dist, c, st := walkBest(buf, f.prev, i, c, lo, k, bestLen, max, nice)
+	first := k
+	if f.farWorth > 0 {
+		first = min(k, farAfter)
+	}
+	bestLen, dist, c, _, st := walkBest(buf, f.prev, i, c, lo, first, bestLen, max, nice)
+	if st == walkK && k > first {
+		if l, d, ok := f.walkFar(i, c, lo, k-first, bestLen, dist, max, nice); ok {
+			return f.result(l, d, false)
+		}
+		had, left := dist, 0
+		if bestLen, dist, c, left, st = walkBest(buf, f.prev, i, c, lo, k-first, bestLen, max, nice); dist == 0 {
+			dist = had
+		}
+		if f.far == nil {
+			f.longWalk(i, k-first-left)
+		}
+	}
 	switch st {
 	case walkNice:
 		return bestLen, dist, false
@@ -232,10 +302,11 @@ const (
 )
 
 // walkBest is zlib's longest_match loop from chain entry c: the longest
-// match at i longer than bestLen, up to max bytes. Every position it reads
+// match at i longer than bestLen, up to max bytes, the entry it would visit
+// next, and what is left of k. Every position it reads
 // is below i+max; bestLen < max <= len(buf)-i. Its entries are newer than
 // i-windowSize, so no link it reads was overwritten by i's.
-func walkBest(buf []byte, prev []uint16, i, c, lo, k, bestLen, max, nice int) (int, int, int, int) {
+func walkBest(buf []byte, prev []uint16, i, c, lo, k, bestLen, max, nice int) (length, distance, next, left, how int) {
 	dist := 0
 	ring := (*[WindowSize]uint16)(prev)
 	// The 2 bytes ending at bestLen first, which reject most entries, then
@@ -247,21 +318,21 @@ func walkBest(buf []byte, prev []uint16, i, c, lo, k, bestLen, max, nice int) (i
 			if l := 3 + MatchLen(buf, c+3, i+3, max-3); l > bestLen {
 				bestLen, dist = l, i-c
 				if l >= nice {
-					return bestLen, dist, c, walkNice
+					return bestLen, dist, c, k, walkNice
 				}
 				tail = binary.LittleEndian.Uint16(buf[i+bestLen-1:])
 			}
 		}
 		d := int(ring[c&Wmask])
 		if d == 0 {
-			return bestLen, dist, -1, walkEnd
+			return bestLen, dist, -1, k, walkEnd
 		}
 		if c -= d; c <= lo {
-			return bestLen, dist, c, walkEnd
+			return bestLen, dist, c, k, walkEnd
 		}
 		k--
 		if k == 0 {
-			return bestLen, dist, c, walkK
+			return bestLen, dist, c, 0, walkK
 		}
 	}
 }

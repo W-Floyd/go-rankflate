@@ -140,6 +140,9 @@ func newModel(p Params, c *coder, buf []byte, window int) *ModelState {
 	}
 	initSlice(m.cLonger[:])
 	m.Finder.early = pp.EarlyExit == 1
+	if pp.K >= farMinK && pp.MaxInsert == 0 && !m.Finder.early {
+		m.Finder.farWorth = max(farWorth, farWorthK/int(pp.K))
+	}
 	m.gCount, m.gHdrBits, m.gLonger, m.gShorter, m.gLen, m.gRaw = NewGamma(), NewGamma(), NewGamma(), NewGamma(), NewGamma(), NewGamma()
 	m.gHop[0], m.gHop[1] = NewGamma(), NewGamma()
 	m.gExact = NewGamma()
@@ -510,7 +513,7 @@ type exactState struct {
 // If all are, the predictor is left past them; otherwise as it was.
 func (m *ModelState) exactPrefix(toks []gzip.Token) int {
 	s, f := &m.saved, m.Finder
-	f.mark()
+	f.mark(m.Pos)
 	s.pos, s.hashed, s.cachePos, s.cacheLen, s.cacheDist = m.Pos, m.hashed, m.cachePos, m.cacheLen, m.cacheDist
 	s.prevMatch, s.cacheExhausted = m.PrevMatch, m.cacheExhausted
 	k := 0
