@@ -462,9 +462,34 @@ func checkStream(t *testing.T, s testStream, r *rand.Rand) {
 		for _, cs := range []int{1, 40 << 10, 0} {
 			var ref []byte
 			var refIdx []byte
+			// The first run's chunks checkpointed, the second resumes from the first half of
+			// them: it encodes only the rest, and its output is the same.
+			var saved []Analyzed
+			var refParams Params
 			for _, workers := range []int{1, 16} {
 				pr := new(Progress)
 				o := &Options{Workers: workers, ChunkSize: cs, Verify: true, VerifySample: 1 + workers/8, Progress: pr}
+				var encoded []int
+				var cp Params
+				o.Checkpoint = func(p Params, k int, c Analyzed) {
+					cp = p
+					encoded = append(encoded, k)
+					c.Side = slices.Clone(c.Side)
+					saved = append(saved, c)
+				}
+				resumed := 0
+				if saved != nil {
+					resumed = len(saved) / 2
+					keep := saved[:resumed]
+					saved = nil
+					o.Params = &refParams
+					o.Resume = func(k int) (Analyzed, bool) {
+						if k < len(keep) {
+							return keep[k], true
+						}
+						return Analyzed{}, false
+					}
+				}
 				var plain, side, out bytes.Buffer
 				stop := pollProgress(t, pr)
 				res, err := AnalyzeStream(ctx, bytes.NewReader(src), int64(len(src)), &plain, &side, o)
@@ -473,6 +498,14 @@ func checkStream(t *testing.T, s testStream, r *rand.Rand) {
 					t.Fatalf("%s %+v: %v", s.name, o, err)
 				}
 				x := res.Index
+				refParams = res.Params
+				if len(encoded) > 0 && cp != res.Params {
+					t.Fatalf("%s %+v: checkpointed with %v, the stream's are %v", s.name, o, cp, res.Params)
+				}
+				o.Params = nil // rebuilding with it requires every chunk made with it: not adapted ones
+				if len(encoded) != len(x.Chunks)-resumed || len(encoded) > 0 && (encoded[0] != resumed || encoded[len(encoded)-1] != len(x.Chunks)-1) {
+					t.Fatalf("%s %+v: %d of %d chunks resumed, then encoded %v", s.name, o, resumed, len(x.Chunks), encoded)
+				}
 				if sn := pr.Snapshot(); sn.Phase != PhaseDone || sn.Done != x.End || sn.Total != x.End || sn.SideBytes != x.Side ||
 					sn.ChunksDone != int64(len(x.Chunks)) || sn.DecodedPlain != x.Plain || sn.ChunksInFlight != 0 || sn.ChunksWaiting != 0 {
 					t.Fatalf("%s %+v: analysis progress at the end %+v", s.name, o, sn)
@@ -494,7 +527,7 @@ func checkStream(t *testing.T, s testStream, r *rand.Rand) {
 				if ref == nil {
 					ref, refIdx = slices.Clone(side.Bytes()), enc
 				} else if !bytes.Equal(ref, side.Bytes()) || !bytes.Equal(refIdx, enc) {
-					t.Fatalf("%s chunk size %d: output depends on the worker count", s.name, cs)
+					t.Fatalf("%s chunk size %d: output depends on the worker count, or on resuming", s.name, cs)
 				}
 				stop = pollProgress(t, pr)
 				err = RebuildStream(ctx, &x, bytes.NewReader(plain.Bytes()), bytes.NewReader(side.Bytes()), &out, o)

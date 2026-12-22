@@ -86,6 +86,26 @@ type Options struct {
 	// chunk, so the output does not depend on Workers. With Params, only
 	// the refit can change a chunk's.
 	Adapt int
+	// Checkpoint, if set, is given each chunk AnalyzeStream encodes, in
+	// order, once the chunks before it are, with the stream's parameters
+	// (Result.Params): what a later run on the same stream, with the same
+	// Options and those Params, can Resume with.
+	Checkpoint func(p Params, k int, c Analyzed)
+	// Resume, if set, is asked for chunk k, in order from 0 until it
+	// answers false, as the split reaches it: a chunk a run on the same
+	// stream with the same Options (Params its) analyzed before. One
+	// spanning the same bits is taken as is rather than encoded again; its
+	// plain text is still written. The final chunk is always encoded.
+	Resume func(k int) (Analyzed, bool)
+}
+
+// Analyzed is a chunk's analysis, as Checkpoint gives it and Resume takes
+// it back: the bits its blocks span, its side information, and whether it
+// chose other parameters than the stream's.
+type Analyzed struct {
+	Start, End int64
+	Side       []byte
+	Adapted    bool
 }
 
 // ErrTooCostly is AnalyzeStream giving up: the side information passed
@@ -164,6 +184,7 @@ type anaJob struct {
 	adapted    bool
 	plain      int64
 	ownedEnd   int64
+	resumed    bool // taken from Options.Resume, not encoded
 	err        error
 	done       chan struct{}
 }
@@ -271,6 +292,9 @@ func analyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 				failed = true
 				continue
 			}
+			if opt.Checkpoint != nil && !j.resumed {
+				opt.Checkpoint(p, j.k, Analyzed{j.start, j.end, j.side, j.adapted})
+			}
 			pr.chunksDone.Add(1)
 			pr.side.Add(int64(len(j.side)))
 			pr.stored.Add(j.stored)
@@ -281,8 +305,27 @@ func analyzeStream(ctx context.Context, r io.ReaderAt, size int64, plain, side i
 	}()
 
 	k := 0
+	resuming := opt.Resume != nil
 	perr := splitStream(ctx, r, size, &opt, plain, func(j *anaJob) bool {
 		j.k, k = k, k+1
+		if resuming {
+			if c, ok := opt.Resume(j.k); ok && c.Start == j.start && c.End == j.end && !j.pc.final() {
+				j.side, j.adapted, j.resumed = c.Side, c.Adapted, true
+				j.plain, j.stored, j.ownedEnd = j.pc.counts()
+				j.pc.release()
+				j.pc = nil
+				select {
+				case reorder <- struct{}{}:
+				case <-ctx.Done():
+					return false
+				}
+				pr.waiting.Add(1)
+				close(j.done)
+				order <- j
+				return true
+			}
+			resuming = false
+		}
 		for _, sem := range []chan struct{}{reorder, work} {
 			select {
 			case sem <- struct{}{}:
@@ -422,13 +465,7 @@ func analyzeJob(ps []Params, base float64, r io.ReaderAt, size int64, j *anaJob,
 	if err := checkStored(pc, src, j.start); err != nil {
 		return err
 	}
-	j.plain = int64(len(pc.Buf) - pc.Window)
-	for _, b := range pc.Blocks {
-		if b.Typ == 0 {
-			j.stored += int64(b.Len)
-		}
-	}
-	j.ownedEnd = pc.ownedEnd()
+	j.plain, j.stored, j.ownedEnd = pc.counts()
 	var err error
 	if j.side, j.adapted, err = encodeAdapted(ps, base, src, pc, j.start, o); err != nil {
 		return err

@@ -188,3 +188,17 @@ func (pc *Parsed) Prefix(n int) *Parsed {
 
 // ownedEnd is the byte after the last the chunk owns.
 func (pc *Parsed) ownedEnd() int64 { return (pc.endBit + int64(pc.tbits)) >> 3 }
+
+// counts are the chunk's plain text, that of it in stored blocks, and the
+// byte its stream ends at; a final chunk's trailing bits must be set first.
+func (pc *Parsed) counts() (plain, stored, ownedEnd int64) {
+	for _, b := range pc.Blocks {
+		if b.Typ == 0 {
+			stored += int64(b.Len)
+		}
+	}
+	return int64(len(pc.Buf) - pc.Window), stored, pc.ownedEnd()
+}
+
+// final reports whether the chunk ends the stream.
+func (pc *Parsed) final() bool { return len(pc.Blocks) > 0 && pc.Blocks[len(pc.Blocks)-1].Final }

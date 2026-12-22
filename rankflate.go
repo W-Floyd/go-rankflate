@@ -80,6 +80,9 @@ type Stats = core.Stats
 // a Progress for one run at a time.
 type Progress = core.Progress
 
+// Analyzed is a chunk's analysis, for Options.Checkpoint and Options.Resume.
+type Analyzed = core.Analyzed
+
 // ProgressSnapshot is a Progress at one moment.
 type ProgressSnapshot = core.ProgressSnapshot
 
