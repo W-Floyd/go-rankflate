@@ -6,5 +6,3 @@
   Options: profile `segmentAt`/`finder.at` and `solve` in
   internal/models/sevenzip, or have `MaxK` send slow settings to the zlib
   family (the model ignores it today).
-- **libdeflate's parser tables never return to their pool:** core checks for an
-  unexported `release()`, which no other package can satisfy.

@@ -79,6 +79,8 @@ const (
 	ldFastMatches = 8192
 )
 
+func (c *ldCoder) Release() { c.tp.release() }
+
 func (c *ldCoder) CodeBlock(b *core.Block) error {
 	m, cd := c.m, c.m.Coder
 	cd.Cat = core.CatBlock

@@ -174,9 +174,6 @@ func (m *ModelState) release() {
 	if r, ok := m.mc.(interface{ Release() }); ok {
 		r.Release()
 	}
-	if r, ok := m.Predictor.(interface{ release() }); ok {
-		r.release()
-	}
 }
 
 // codeBlock codes a block's type, layout and contents. padBits is a stored
