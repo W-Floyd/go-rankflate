@@ -138,15 +138,21 @@ the zlib family's search, a near one races it on the sample.
   it when the zlib family fits level 9. Its blocks are coded as
   zlib-exact's.
 - **libdeflate** (ID 2) replays libdeflate's (v1.27) parse, `Params.Table`
-  being the level, 1 to 9: level 1's hash table of two-entry buckets, the
-  other levels' hash chains with their greedy, lazy or two-step lazy rule
+  being the level, 1 to 12: level 1's hash table of two-entry buckets, levels
+  2 to 9's hash chains with their greedy, lazy or two-step lazy rule
   and the minimum length libdeflate adapts to the block's literals; and its
   own Huffman code construction for the dynamic headers. A block whose
   tokens are the replay's costs one bit, plus its token count above level 1
   (level 1's block ends are predicted). Every position is inserted, so a
   chunk's start rebuilt from the window is exact, but for level 1's slide
-  of its table, whose phase a chunk does not know. Levels 10 to 12 parse
-  near-optimally and stay with the zlib family.
+  of its table, whose phase a chunk does not know. Levels 10 to 12 (as of
+  v1.19, nearly so back to v1.16; before that they parse otherwise, and
+  mostly fit at about 1%) replay its near-optimal parse: every match its binary trees
+  offer, the block's end by its splitting heuristic, looking past the end
+  and back, and the cheapest path, repriced over up to 10 passes. A block
+  costs one bit for its end and one for its tokens. The first of a chunk
+  starts from prices the chunk does not know, so it codes its own code
+  lengths first, if they predict it better: about 100 bytes per chunk.
 - **7zip** (ID 5) replays 7-Zip's deflate encoder, at every level and with
   any `-mfb`, `-mpass` (to 15), `-mmc` or `-ma`, from the description in
   internal/models/sevenzip/SPEC.md: its greedy parse over hash chains, or

@@ -176,16 +176,16 @@ var ldMinLens = [...]uint8{
 	4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
 }
 
-func (t *ldHC) chooseMinLen(used int) int {
+func ldChooseMinLen(used, depth int) int {
 	if used >= len(ldMinLens) {
 		return 3
 	}
 	m := int(ldMinLens[used])
 	switch {
-	case t.depth >= 16:
-	case t.depth < 5:
+	case depth >= 16:
+	case depth < 5:
 		m = min(m, 4)
-	case t.depth < 10:
+	case depth < 10:
 		m = min(m, 5)
 	default:
 		m = min(m, 7)
@@ -193,24 +193,28 @@ func (t *ldHC) chooseMinLen(used int) int {
 	return m
 }
 
-// block starts a block at i: libdeflate's min_len from the literals in its
-// first 4 KiB (calculate_min_match_len). Inside a chunk the block's length
+// ldMinLen is libdeflate's min_len for a block of text, from the literals in
+// its first 4 KiB (calculate_min_match_len).
+func ldMinLen(text []byte, depth int) int {
+	if len(text) < 512 {
+		return core.MinMatch
+	}
+	var used [256]bool
+	for _, c := range text[:min(len(text), 4096)] {
+		used[c] = true
+	}
+	k := 0
+	for _, u := range used {
+		k += core.B2i(u)
+	}
+	return ldChooseMinLen(k, depth)
+}
+
+// block starts a block at i. Inside a chunk the block's length
 // is unknown, but only a final block is shorter than 4 KiB.
 func (t *ldHC) block(i int, _ bool) {
 	n := len(t.buf) - i
-	if n < 512 {
-		t.minLen = core.MinMatch
-	} else {
-		var used [256]bool
-		for _, c := range t.buf[i : i+min(n, 4096)] {
-			used[c] = true
-		}
-		k := 0
-		for _, u := range used {
-			k += core.B2i(u)
-		}
-		t.minLen = t.chooseMinLen(k)
-	}
+	t.minLen = ldMinLen(t.buf[i:], t.depth)
 	t.blockStart, t.nextRecalc = i, i+min(n, 10000)
 	clear(t.litFreq[:])
 	t.pend.pos, t.look.pos = -1, -1
@@ -226,7 +230,7 @@ func (t *ldHC) recalc() {
 	for _, f := range t.litFreq {
 		k += core.B2i(f > cut)
 	}
-	t.minLen = t.chooseMinLen(k)
+	t.minLen = ldChooseMinLen(k, t.depth)
 }
 
 func bsr32(v int) int { return bits.Len32(uint32(v)) - 1 }

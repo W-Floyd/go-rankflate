@@ -268,7 +268,7 @@ func TestRoundTrip(t *testing.T) {
 			}
 			// Every block a chunk of its own.
 			roundTrip(t, p, comp, s.want, starts)
-			for _, q := range []Params{{K: 1, NiceLength: 3}, {K: 7, MaxLazy: 259, GoodLength: 0, NiceLength: 258, MaxInsert: 3, TooFar: 1, MaxDist: 100}, {Model: gotable.ModelGoTable}, {Model: gotable.ModelGoTable, Table: 1}, {Model: libdeflate.ModelLibdeflate, Table: 1}, {Model: libdeflate.ModelLibdeflate, Table: 6}, {Model: libdeflate.ModelLibdeflate, Table: 9}, {Model: zlibng.ModelZlibNGSlow, Table: 9}, {Model: sevenzip.ModelSevenZip, Table: 1, K: 32, NiceLength: 32}, {Model: sevenzip.ModelSevenZip, Table: 1, K: 3, NiceLength: 258, MaxLazy: 1}, {Model: sevenzip.ModelSevenZip, Table: 11, K: 100, NiceLength: 7, MaxLazy: 1}, {Model: zlibexact.ModelZlibExact, K: 1, NiceLength: 3}, {Model: zlibexact.ModelZlibExact, K: 7, MaxLazy: 259, NiceLength: 258, MaxInsert: 3, TooFar: 1, MaxDist: 100, Hash: 1}} {
+			for _, q := range []Params{{K: 1, NiceLength: 3}, {K: 7, MaxLazy: 259, GoodLength: 0, NiceLength: 258, MaxInsert: 3, TooFar: 1, MaxDist: 100}, {Model: gotable.ModelGoTable}, {Model: gotable.ModelGoTable, Table: 1}, {Model: libdeflate.ModelLibdeflate, Table: 1}, {Model: libdeflate.ModelLibdeflate, Table: 6}, {Model: libdeflate.ModelLibdeflate, Table: 9}, {Model: libdeflate.ModelLibdeflate, Table: 10}, {Model: libdeflate.ModelLibdeflate, Table: 12}, {Model: zlibng.ModelZlibNGSlow, Table: 9}, {Model: sevenzip.ModelSevenZip, Table: 1, K: 32, NiceLength: 32}, {Model: sevenzip.ModelSevenZip, Table: 1, K: 3, NiceLength: 258, MaxLazy: 1}, {Model: sevenzip.ModelSevenZip, Table: 11, K: 100, NiceLength: 7, MaxLazy: 1}, {Model: zlibexact.ModelZlibExact, K: 1, NiceLength: 3}, {Model: zlibexact.ModelZlibExact, K: 7, MaxLazy: 259, NiceLength: 258, MaxInsert: 3, TooFar: 1, MaxDist: 100, Hash: 1}} {
 				roundTrip(t, q, comp, s.want, randomCuts(r, starts, 3))
 			}
 		})
@@ -386,7 +386,7 @@ func FuzzRoundTrip(f *testing.F) {
 		comp = comp[:(end+7)/8]
 		r := rand.New(rand.NewPCG(cutSeed, 1))
 		cuts := randomCuts(r, starts, 1+r.IntN(6))
-		ps := []Params{ZlibParams(6, 0), ZlibParams(1, 0), {Model: sevenzip.ModelSevenZip, Table: 1 + r.IntN(15), K: 1 + r.IntN(64), NiceLength: 3 + r.IntN(256), MaxLazy: r.IntN(2)}, {K: 1 + r.IntN(64), MaxLazy: r.IntN(260), GoodLength: r.IntN(260), NiceLength: 3 + r.IntN(256), MaxInsert: r.IntN(259), TooFar: r.IntN(5000), MaxDist: r.IntN(32769)}}
+		ps := []Params{ZlibParams(6, 0), ZlibParams(1, 0), {Model: libdeflate.ModelLibdeflate, Table: 1 + r.IntN(12)}, {Model: sevenzip.ModelSevenZip, Table: 1 + r.IntN(15), K: 1 + r.IntN(64), NiceLength: 3 + r.IntN(256), MaxLazy: r.IntN(2)}, {K: 1 + r.IntN(64), MaxLazy: r.IntN(260), GoodLength: r.IntN(260), NiceLength: 3 + r.IntN(256), MaxInsert: r.IntN(259), TooFar: r.IntN(5000), MaxDist: r.IntN(32769)}}
 		p := ps[r.IntN(len(ps))]
 		if !p.Valid() {
 			p.MaxDist = 0

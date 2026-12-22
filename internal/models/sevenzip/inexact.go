@@ -21,12 +21,7 @@ type inexact struct {
 	gDist    *core.Gamma
 	cLong    core.Prob
 
-	// The block's own code lengths against others.
-	cSame [3][2]core.Prob
-	cNone core.Prob
-	cUp   [2]core.Prob
-	gBy   *core.Gamma
-	gNew  *core.Gamma
+	lensCoder core.LensCoder // the block's own code lengths against others
 
 	rest [maxSegment + 1]uint32 // each node's cheapest cost to the path's end
 	next [maxSegment + 1]gzip.Token
@@ -50,7 +45,7 @@ func gapOf(d uint32) int {
 }
 
 func (x *inexact) initInexact() {
-	core.InitProbs(&x.cGeneric, &x.cOwn, &x.cLong, &x.cNone, &x.cUp[0], &x.cUp[1])
+	core.InitProbs(&x.cGeneric, &x.cOwn, &x.cLong)
 	for i := range x.cHit {
 		for j := range x.cHit[i] {
 			for k := range x.cHit[i][j] {
@@ -58,10 +53,8 @@ func (x *inexact) initInexact() {
 			}
 		}
 	}
-	for i := range x.cSame {
-		core.InitProbs(&x.cSame[i][0], &x.cSame[i][1])
-	}
-	x.gRank, x.gLen, x.gDist, x.gBy, x.gNew = core.NewGamma(), core.NewGamma(), core.NewGamma(), core.NewGamma(), core.NewGamma()
+	x.lensCoder.Init()
+	x.gRank, x.gLen, x.gDist = core.NewGamma(), core.NewGamma(), core.NewGamma()
 }
 
 // codeInexact codes b, of size bytes (known encoding only), which ends at
@@ -99,7 +92,7 @@ func (c *blockCoder) codeInexact(b *core.Block, size int, sp *span, lens, priced
 	if own {
 		if !m.Fitting {
 			cd.Cat = core.CatHeader
-			if !c.codeLens(lens, &ownLens) {
+			if !c.lensCoder.Code(cd, lens.lit[:], ownLens.lit[:]) || !c.lensCoder.Code(cd, lens.dist[:], ownLens.dist[:]) {
 				return core.ErrSide
 			}
 			var bits int
@@ -172,57 +165,6 @@ func lensBits(ref, l *codeLens) int {
 		n += 4 * core.B2i(l.dist[i] != ref.dist[i])
 	}
 	return n
-}
-
-// codeLens codes l given ref.
-func (c *blockCoder) codeLens(ref, l *codeLens) bool {
-	return c.codeLens1(ref.lit[:], l.lit[:]) && c.codeLens1(ref.dist[:], l.dist[:])
-}
-
-func (c *blockCoder) codeLens1(ref, l []uint8) bool {
-	cd := c.m.Coder
-	last := 0 // whether the last one in use differed
-	for i, r := range ref {
-		v := int(l[i])
-		kind := 0
-		if r > 0 {
-			kind = 1
-		}
-		same := cd.Bit(&c.cSame[kind][last], core.B2i(v != int(r))) == 0
-		if r > 0 || !same {
-			last = core.B2i(!same)
-		}
-		switch {
-		case same:
-			v = int(r)
-		case r == 0:
-			w, ok := cd.Gamma(c.gNew, uint32(15-v))
-			if !ok || w > 14 {
-				return false
-			}
-			v = 15 - int(w)
-		case cd.Bit(&c.cNone, core.B2i(v == 0)) == 1:
-			v = 0
-		default:
-			up := cd.Bit(&c.cUp[core.B2i(r > 8)], core.B2i(v > int(r)))
-			d := int(r) - v
-			if up == 1 {
-				d = -d
-			}
-			w, ok := cd.Gamma(c.gBy, uint32(d-1))
-			if !ok || w > 14 {
-				return false
-			}
-			if d = int(w) + 1; up == 0 {
-				d = -d
-			}
-			if v = int(r) + d; v < 1 || v > 15 {
-				return false
-			}
-		}
-		l[i] = uint8(v)
-	}
-	return true
 }
 
 // codeTokens codes b's tokens against the cheapest ones at the costs set.

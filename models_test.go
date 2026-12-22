@@ -80,11 +80,11 @@ func TestModels(t *testing.T) {
 		}
 	}
 	if _, err := exec.LookPath("libdeflate-gzip"); err == nil {
-		for _, l := range []int{1, 2, 4, 5, 6, 8, 9} {
+		for _, l := range []int{1, 2, 4, 5, 6, 8, 9, 10, 11, 12} {
 			for _, p := range []string{"text", "mixed"} {
 				// Levels 8 and 9 parse mixed alike.
 				tb := l
-				if p == "mixed" && l >= 8 {
+				if p == "mixed" && (l == 8 || l == 9) {
 					tb = -1
 				}
 				rows = append(rows, row{fmt.Sprintf("libdeflate%d-%s", l, p), libdeflateAt(t, pay[p], l), pay[p], 2, tb, 80, 1500})
@@ -194,7 +194,7 @@ func TestModelStream(t *testing.T) {
 		"old": {oc, op, 1},
 	}
 	if _, err := exec.LookPath("libdeflate-gzip"); err == nil {
-		for _, l := range []int{1, 6} {
+		for _, l := range []int{1, 6, 10, 11, 12} {
 			streams[fmt.Sprintf("libdeflate%d", l)] = stream{libdeflateAt(t, pay["mixed"], l), pay["mixed"], 2}
 		}
 	}

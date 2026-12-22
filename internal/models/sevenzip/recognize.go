@@ -66,8 +66,8 @@ type sample struct {
 	buf    []byte
 	start  int
 	blocks []sampleBlock
-	// distinct: libdeflate, whose levels 10 to 12 have no model of their
-	// own, would write one of the headers otherwise.
+	// distinct: libdeflate, whose levels 10 to 12 parse much alike, would
+	// write one of the headers otherwise.
 	distinct bool
 }
 

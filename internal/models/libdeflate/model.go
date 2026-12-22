@@ -1,4 +1,4 @@
-// Package libdeflate is model 2: libdeflate's levels 1 to 9.
+// Package libdeflate is model 2: libdeflate's encoder.
 package libdeflate
 
 import (
@@ -8,8 +8,7 @@ import (
 
 // libdeflateModel predicts libdeflate's tokens by replaying its match
 // finder and parse over the plain text (lib/deflate_compress.c, v1.27).
-// Params.Table is the compression level, 1 to 9; 10 to 12 parse
-// near-optimally, which this does not replay.
+// Params.Table is the compression level, 1 to 12.
 type LibdeflateModel struct{}
 
 func init() { core.Register(LibdeflateModel{}) }
@@ -21,7 +20,7 @@ func (LibdeflateModel) ID() int      { return ModelLibdeflate }
 func (LibdeflateModel) Name() string { return "libdeflate" }
 
 func (LibdeflateModel) Valid(p core.Params) bool {
-	return p.Table >= 1 && p.Table <= 9 && p == core.Params{Model: ModelLibdeflate, Table: p.Table}
+	return p.Table >= 1 && p.Table <= npLastLevel && p == core.Params{Model: ModelLibdeflate, Table: p.Table}
 }
 
 // An ldParser is a libdeflate level's match finder and parse, its state
@@ -46,6 +45,9 @@ func newLDParser(level int, buf []byte, start int) ldParser {
 }
 
 func (LibdeflateModel) NewCoder(m *core.ModelState) core.BlockCoder {
+	if m.Params.Table >= npFirstLevel {
+		return newNearCoder(m)
+	}
 	c := &ldCoder{m: m, level: m.Params.Table, tp: newLDParser(m.Params.Table, m.Finder.Buf, m.Pos), hb: new(ldHeaderBuilder), gCount: core.NewGamma()}
 	c.at = m.Pos
 	m.Predictor, m.HeaderFn = c.tp, c.hb.header
@@ -243,9 +245,28 @@ func ldParse(t core.TokenPredictor, from, to int) int {
 // libdeflate's default first, then the ends of the range.
 var ldTieOrder = []int{6, 9, 1, 5, 7, 8, 4, 3, 2}
 
-// recognize replays each level over the start of pc, then the best on
-// more of it.
+// Recognize tries levels 1 to 9, then, where the headers are libdeflate's,
+// 10 to 12.
 func (LibdeflateModel) Recognize(pc *core.Parsed, bound int) (core.Params, int, int, bool) {
+	p, misses, tokens, clean := recognizeFast(pc, bound)
+	if clean {
+		return p, misses, tokens, true
+	}
+	l, m, t, c := recognizeNear(pc)
+	if !c && t > 2*recognizeMatches {
+		// Misses are compared as counts: of about as many tokens as the
+		// others replay.
+		m, t = m*2*recognizeMatches/t, 2*recognizeMatches
+	}
+	if c || t > 0 && (bound < 0 || m <= bound) && (tokens == 0 || m*tokens < misses*t) {
+		return core.Params{Model: ModelLibdeflate, Table: l}, m, t, c
+	}
+	return p, misses, tokens, false
+}
+
+// recognizeFast replays each of levels 1 to 9 over the start of pc, then
+// the best on more of it.
+func recognizeFast(pc *core.Parsed, bound int) (core.Params, int, int, bool) {
 	levels := ldTieOrder
 	bestMiss, bestTok := -1, 0
 	for _, budget := range []int{recognizeMatches / 16, recognizeMatches} {
