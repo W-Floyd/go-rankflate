@@ -1,6 +1,8 @@
 package core
 
 import (
+	"math/bits"
+
 	gzip "github.com/W-Floyd/go-rapidgzip"
 )
 
@@ -38,17 +40,14 @@ func DistCode(d int) int {
 	if x < 4 {
 		return x
 	}
-	l := 31 - leadingZeros32(uint32(x))
+	l := bits.Len32(uint32(x)) - 1
 	return 2*l + x>>(l-1)&1
 }
 
-func leadingZeros32(x uint32) int {
-	n := 0
-	for x&0x80000000 == 0 {
-		x <<= 1
-		n++
-	}
-	return n
+// ZlibHeader is the dynamic header zlib writes for toks, appended to
+// dst[:0], and its bit count.
+func ZlibHeader(dst []byte, final bool, toks []gzip.Token) ([]byte, int) {
+	return new(treeBuilder).zlibHeader(dst, final, toks)
 }
 
 type treeBuilder struct {

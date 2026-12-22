@@ -147,6 +147,21 @@ the zlib family's search, a near one races it on the sample.
   chunk's start rebuilt from the window is exact, but for level 1's slide
   of its table, whose phase a chunk does not know. Levels 10 to 12 parse
   near-optimally and stay with the zlib family.
+- **7zip** (ID 5) replays 7-Zip's deflate encoder, at every level and with
+  any `-mfb`, `-mpass` (to 15), `-mmc` or `-ma`, from the description in
+  internal/models/sevenzip/SPEC.md: its greedy parse over hash chains, or
+  its cheapest-path parse over binary trees, priced by the code lengths of
+  the parse before it; its sections, refined and halved; and its headers.
+  `Params` hold the passes (`Table`), cycles (`K`), fast bytes
+  (`NiceLength`) and the parse (`MaxLazy`, 1 for the optimal one). A block
+  whose tokens are the replay's costs one bit, plus one per halving that
+  led to it. A chunk does not know the code lengths carried into it, nor
+  whether it starts a section: it guesses the lengths from the window, and
+  codes a block missed for that by its own header first, which prices it,
+  then where its tokens are not the cheapest, about 100 bytes per chunk.
+  The settings a sample does not tell apart are taken as the presets'.
+  `MaxK` does not cap it, or libdeflate's: a shorter search moves the ends
+  of the parse's segments, and every price after them.
 
 ### Why Verify
 

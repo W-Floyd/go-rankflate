@@ -171,6 +171,9 @@ func B2i(b bool) int {
 // release returns the model's tables for reuse.
 func (m *ModelState) release() {
 	m.Finder.release()
+	if r, ok := m.mc.(interface{ Release() }); ok {
+		r.Release()
+	}
 	if r, ok := m.Predictor.(interface{ release() }); ok {
 		r.release()
 	}

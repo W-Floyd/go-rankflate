@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/W-Floyd/go-rankflate/internal/models/zlibexact"
@@ -90,6 +91,31 @@ func TestModels(t *testing.T) {
 			}
 		}
 	}
+	if _, err := exec.LookPath("7zz"); err == nil {
+		for _, c := range []struct {
+			args   string
+			passes int // -1 where the stream does not tell
+		}{
+			{"-mx=1", 1}, {"-mx=5", 1}, {"-mx=7", 3}, {"-mx=9", 10},
+			{"-mx=1 -mfb=100", 1}, {"-mx=1 -mpass=4", -1}, {"-mx=5 -mfb=3", -1}, {"-mx=9 -mfb=4", -1}, {"-mx=5 -mfb=64", 1}, {"-mx=9 -mfb=258", 10}, {"-mx=9 -mfb=77", -1},
+			{"-mx=5 -mpass=4", -1}, {"-mx=9 -mpass=15", -1}, {"-mx=5 -mmc=8", 1}, {"-mx=9 -mmc=32", 10}, {"-mx=9 -mfb=258 -mpass=15 -mmc=1000", -1},
+		} {
+			for _, p := range []string{"text", "mixed"} {
+				// Each stored block takes two bytes: its length.
+				whole := map[string]int{"text": 60, "mixed": 150}[p]
+				rows = append(rows, row{"7zip" + strings.ReplaceAll(c.args, " ", "") + "-" + p, sevenZipAt(t, pay[p], strings.Fields(c.args)...), pay[p], 5, c.passes, whole, 300})
+			}
+		}
+	}
+	if _, err := exec.LookPath("7zz"); err == nil {
+		// So many matches that 7-Zip's search budget ends sections.
+		rng := rand.New(rand.NewPCG(7, 8))
+		dense := make([]byte, 200<<10)
+		for i := range dense {
+			dense[i] = 'a' + byte(rng.IntN(2))
+		}
+		rows = append(rows, row{"7zip-dense", sevenZipAt(t, dense, "-mx=9"), dense, 5, -1, 60, 300})
+	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
 			starts := blockStarts(t, r.comp)
@@ -141,6 +167,17 @@ func libdeflateAt(t testing.TB, in []byte, level int) []byte {
 	return rawDeflate(t, ".gz", out)
 }
 
+// sevenZipAt compresses in with 7-Zip as args say, raw deflate.
+func sevenZipAt(t testing.TB, in []byte, args ...string) []byte {
+	cmd := exec.Command("7zz", append(append([]string{"a", "-tgzip"}, args...), "-si", "-so", "x.gz")...)
+	cmd.Stdin = bytes.NewReader(in)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rawDeflate(t, ".gz", out)
+}
+
 // TestModelStream runs the models through the stream API: chunked at
 // 1 MiB and smaller, verified, rebuilt whole and in a range, and
 // deterministic.
@@ -159,6 +196,11 @@ func TestModelStream(t *testing.T) {
 	if _, err := exec.LookPath("libdeflate-gzip"); err == nil {
 		for _, l := range []int{1, 6} {
 			streams[fmt.Sprintf("libdeflate%d", l)] = stream{libdeflateAt(t, pay["mixed"], l), pay["mixed"], 2}
+		}
+	}
+	if _, err := exec.LookPath("7zz"); err == nil {
+		for _, a := range []string{"-mx=1", "-mx=5", "-mx=7", "-mx=9", "-mx=5 -mfb=64", "-mx=5 -mpass=4", "-mx=9 -mpass=15"} {
+			streams["7zip "+a] = stream{sevenZipAt(t, pay["mixed"], strings.Fields(a)...), pay["mixed"], 5}
 		}
 	}
 	for name, c := range streams {

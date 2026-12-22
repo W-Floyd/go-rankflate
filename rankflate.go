@@ -2,11 +2,11 @@
 // side information, and rebuilds the exact original bits from the two.
 //
 // A predictor fed only plain text, a replay of the encoder's match finder
-// and parse (zlib's, zlib-ng's, libdeflate's or Go's), guesses each token;
-// the side information range-codes how the stream differs from the
-// guesses. Streams are cut into chunks at
-// block boundaries; each chunk needs only the 32 KiB of plain text before it,
-// so chunks analyze and rebuild independently.
+// and parse (zlib's, zlib-ng's, libdeflate's, 7-Zip's or Go's), guesses each
+// token; the side information range-codes how the stream differs from the
+// guesses. Streams are cut into chunks at block boundaries; each chunk needs
+// only the 32 KiB of plain text before it, so chunks analyze and rebuild
+// independently.
 package rankflate
 
 // The engine is internal/core; each model is a package under
@@ -20,6 +20,7 @@ import (
 	"github.com/W-Floyd/go-rankflate/internal/core"
 	_ "github.com/W-Floyd/go-rankflate/internal/models/gotable"
 	_ "github.com/W-Floyd/go-rankflate/internal/models/libdeflate"
+	_ "github.com/W-Floyd/go-rankflate/internal/models/sevenzip"
 	_ "github.com/W-Floyd/go-rankflate/internal/models/zlibexact"
 	_ "github.com/W-Floyd/go-rankflate/internal/models/zlibng"
 )

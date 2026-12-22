@@ -20,6 +20,7 @@ import (
 	"github.com/W-Floyd/go-rankflate/internal/core"
 	"github.com/W-Floyd/go-rankflate/internal/models/gotable"
 	"github.com/W-Floyd/go-rankflate/internal/models/libdeflate"
+	"github.com/W-Floyd/go-rankflate/internal/models/sevenzip"
 	"github.com/W-Floyd/go-rankflate/internal/models/zlibexact"
 	"github.com/W-Floyd/go-rankflate/internal/models/zlibng"
 	gzip "github.com/W-Floyd/go-rapidgzip"
@@ -120,7 +121,7 @@ func toolStreams(t testing.TB) []testStream {
 		{"gzip", []int{1, 3, 4, 6, 9}, func(l int) []string { return []string{"-" + strconv.Itoa(l), "-c"} }, false},
 		{"pigz", []int{1, 6, 11}, func(l int) []string { return []string{"-" + strconv.Itoa(l), "-c"} }, false},
 		{"libdeflate-gzip", []int{1, 6, 9, 12}, func(l int) []string { return []string{"-" + strconv.Itoa(l), "-c"} }, false},
-		{"7zz", []int{1, 5, 9}, func(l int) []string { return []string{"a", "-tgzip", "-mx=" + strconv.Itoa(l), "-si", "-so", "x.gz"} }, false},
+		{"7zz", []int{1, 5, 7, 9}, func(l int) []string { return []string{"a", "-tgzip", "-mx=" + strconv.Itoa(l), "-si", "-so", "x.gz"} }, false},
 		{"zopfli", []int{0}, func(int) []string { return []string{"-c", in} }, false},
 		{"python3", []int{1, 6, 9}, func(l int) []string {
 			return []string{"-I", "-c", "import ctypes,sys\nz=ctypes.CDLL(sys.argv[1]);d=sys.stdin.buffer.read();n=ctypes.c_ulong(len(d)+len(d)//100+1024);o=ctypes.create_string_buffer(n.value)\nassert z.compress2(o,ctypes.byref(n),d,ctypes.c_ulong(len(d)),int(sys.argv[2]))==0\nsys.stdout.buffer.write(o.raw[:n.value])", zlibNG, strconv.Itoa(l)}
@@ -267,7 +268,7 @@ func TestRoundTrip(t *testing.T) {
 			}
 			// Every block a chunk of its own.
 			roundTrip(t, p, comp, s.want, starts)
-			for _, q := range []Params{{K: 1, NiceLength: 3}, {K: 7, MaxLazy: 259, GoodLength: 0, NiceLength: 258, MaxInsert: 3, TooFar: 1, MaxDist: 100}, {Model: gotable.ModelGoTable}, {Model: gotable.ModelGoTable, Table: 1}, {Model: libdeflate.ModelLibdeflate, Table: 1}, {Model: libdeflate.ModelLibdeflate, Table: 6}, {Model: libdeflate.ModelLibdeflate, Table: 9}, {Model: zlibng.ModelZlibNGSlow, Table: 9}, {Model: zlibexact.ModelZlibExact, K: 1, NiceLength: 3}, {Model: zlibexact.ModelZlibExact, K: 7, MaxLazy: 259, NiceLength: 258, MaxInsert: 3, TooFar: 1, MaxDist: 100, Hash: 1}} {
+			for _, q := range []Params{{K: 1, NiceLength: 3}, {K: 7, MaxLazy: 259, GoodLength: 0, NiceLength: 258, MaxInsert: 3, TooFar: 1, MaxDist: 100}, {Model: gotable.ModelGoTable}, {Model: gotable.ModelGoTable, Table: 1}, {Model: libdeflate.ModelLibdeflate, Table: 1}, {Model: libdeflate.ModelLibdeflate, Table: 6}, {Model: libdeflate.ModelLibdeflate, Table: 9}, {Model: zlibng.ModelZlibNGSlow, Table: 9}, {Model: sevenzip.ModelSevenZip, Table: 1, K: 32, NiceLength: 32}, {Model: sevenzip.ModelSevenZip, Table: 1, K: 3, NiceLength: 258, MaxLazy: 1}, {Model: sevenzip.ModelSevenZip, Table: 11, K: 100, NiceLength: 7, MaxLazy: 1}, {Model: zlibexact.ModelZlibExact, K: 1, NiceLength: 3}, {Model: zlibexact.ModelZlibExact, K: 7, MaxLazy: 259, NiceLength: 258, MaxInsert: 3, TooFar: 1, MaxDist: 100, Hash: 1}} {
 				roundTrip(t, q, comp, s.want, randomCuts(r, starts, 3))
 			}
 		})
@@ -385,7 +386,7 @@ func FuzzRoundTrip(f *testing.F) {
 		comp = comp[:(end+7)/8]
 		r := rand.New(rand.NewPCG(cutSeed, 1))
 		cuts := randomCuts(r, starts, 1+r.IntN(6))
-		ps := []Params{ZlibParams(6, 0), ZlibParams(1, 0), {K: 1 + r.IntN(64), MaxLazy: r.IntN(260), GoodLength: r.IntN(260), NiceLength: 3 + r.IntN(256), MaxInsert: r.IntN(259), TooFar: r.IntN(5000), MaxDist: r.IntN(32769)}}
+		ps := []Params{ZlibParams(6, 0), ZlibParams(1, 0), {Model: sevenzip.ModelSevenZip, Table: 1 + r.IntN(15), K: 1 + r.IntN(64), NiceLength: 3 + r.IntN(256), MaxLazy: r.IntN(2)}, {K: 1 + r.IntN(64), MaxLazy: r.IntN(260), GoodLength: r.IntN(260), NiceLength: 3 + r.IntN(256), MaxInsert: r.IntN(259), TooFar: r.IntN(5000), MaxDist: r.IntN(32769)}}
 		p := ps[r.IntN(len(ps))]
 		if !p.Valid() {
 			p.MaxDist = 0

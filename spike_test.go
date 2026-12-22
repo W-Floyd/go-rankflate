@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/W-Floyd/go-rankflate/internal/core"
+	"github.com/W-Floyd/go-rankflate/internal/models/zlibexact"
 	gzip "github.com/W-Floyd/go-rapidgzip"
 )
 
@@ -99,7 +101,8 @@ func firstDiff(a, b []byte) int {
 //
 // Each stream is one chunk. Parameters are fitted on its first MiB, then
 // K varies; "chain" is the fitted zlib level's max_chain. The detail
-// columns are for the smallest side information.
+// columns are for the smallest side information. K and the insert rule are
+// the zlib family's: another model is measured as fitted only.
 func TestSpike(t *testing.T) {
 	if *spikeCorpus == "" {
 		t.Skip("no -spike corpus")
@@ -139,7 +142,12 @@ func TestSpike(t *testing.T) {
 		}
 		row := ""
 		var best, k32, chain spikeRun
-		for _, k := range append(ks, fp.K) {
+		zlib := fp.Model == 0 || fp.Model == zlibexact.ModelZlibExact
+		for i, k := range append(slices.Clone(ks), fp.K) {
+			if !zlib && i < len(ks) {
+				row += "- | "
+				continue
+			}
 			p := fp
 			p.K = k
 			r := runSpike(t, comp, end, p)
@@ -152,32 +160,43 @@ func TestSpike(t *testing.T) {
 			}
 			chain = r
 		}
-		o := best.p
-		if o.MaxInsert == 0 {
-			o.MaxInsert = 6
-		} else {
-			o.MaxInsert = 0
+		other, ana32, reb32 := "-", "-", "-"
+		mb := func(d time.Duration) string {
+			return fmt.Sprintf("%.0f", float64(len(chain.plain))/1e6/d.Seconds())
 		}
-		or := runSpike(t, comp, end, o)
+		if zlib {
+			o := best.p
+			if o.MaxInsert == 0 {
+				o.MaxInsert = 6
+			} else {
+				o.MaxInsert = 0
+			}
+			other = fmt.Sprintf("%.3f", pct(runSpike(t, comp, end, o).side, len(comp)))
+		}
+		if k32.side > 0 {
+			ana32, reb32 = mb(k32.ana), mb(k32.rebld)
+		}
 		st := best.st
 		plain := float64(len(chain.plain))
-		mb := func(d time.Duration) float64 { return plain / 1e6 / d.Seconds() }
 		mbits := st.Bits[core.CatMatchDecision] + st.Bits[core.CatLength] + st.Bits[core.CatDist]
 		total := 0.0
 		for _, x := range st.Bits {
 			total += x
 		}
 		storedPct := 100 * float64(st.StoredBytes) / plain
-		fmt.Printf("| %s | %d | %.1f | %s | %s%.3f | %.3f | %.4f | %.1f | %d/%d | %.0f | %.0f | %.0f | %.0f |\n",
+		fmt.Printf("| %s | %d | %.1f | %s | %s%s | %.3f | %.4f | %.1f | %d/%d | %s | %s | %s | %s |\n",
 			strings.TrimSuffix(strings.TrimSuffix(name, ".gz"), ".zz"), len(comp)/1024, storedPct, short(fp), row,
-			pct(or.side, len(comp)), mbits/float64(max(1, st.Matches)), st.Bits[core.CatLitDecision]/float64(max(1, st.Literals)),
-			100*st.Bits[core.CatHeader]/total, st.HeadersPredicted, st.Dynamic, mb(k32.ana), mb(k32.rebld), mb(chain.ana), mb(chain.rebld))
+			other, mbits/float64(max(1, st.Matches)), st.Bits[core.CatLitDecision]/float64(max(1, st.Literals)),
+			100*st.Bits[core.CatHeader]/total, st.HeadersPredicted, st.Dynamic, ana32, reb32, mb(chain.ana), mb(chain.rebld))
 	}
 }
 
 func pct(a, b int) float64 { return 100 * float64(a) / float64(b) }
 
 func short(p Params) string {
+	if p.Model != 0 && p.Model != zlibexact.ModelZlibExact {
+		return strings.TrimPrefix(p.String(), "model=")
+	}
 	ins := "all"
 	if p.MaxInsert > 0 {
 		ins = fmt.Sprint(p.MaxInsert)

@@ -186,6 +186,9 @@ func (pc *Parsed) Prefix(n int) *Parsed {
 	return pc
 }
 
+// Cut says whether pc's last block is one Prefix may have cut short.
+func (pc *Parsed) Cut() bool { return pc.endBit < 0 }
+
 // ownedEnd is the byte after the last the chunk owns.
 func (pc *Parsed) ownedEnd() int64 { return (pc.endBit + int64(pc.tbits)) >> 3 }
 

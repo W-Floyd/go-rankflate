@@ -20,7 +20,8 @@ var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 //	byte    Version
 //	uvarint K, MaxLazy, GoodLength, NiceLength, MaxInsert, TooFar, MaxDist, Hash,
 //	        MinLength, EarlyExit; or, for another model, 0, Model, Table and
-//	        what its ParamCodec writes (model 4: those ten)
+//	        what its ParamCodec writes (model 4: those ten; model 5: MaxLazy,
+//	        NiceLength, K)
 //	byte    lead bits: the chunk's first bit's offset in its byte
 //	byte    those bits, which the chunk before wrote: the chunk completes the
 //	        byte and owns it

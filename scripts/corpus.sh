@@ -30,9 +30,9 @@ for p in go md json; do
 z=ctypes.CDLL(sys.argv[1]);d=sys.stdin.buffer.read();n=ctypes.c_ulong(len(d)+len(d)//100+1024);o=ctypes.create_string_buffer(n.value)
 assert z.compress2(o,ctypes.byref(n),d,ctypes.c_ulong(len(d)),int(sys.argv[2]))==0
 sys.stdout.buffer.write(o.raw[:n.value])' /opt/homebrew/opt/zlib-ng-compat/lib/libz.dylib $l < $f > $out/comp/$p.zlibng$l.zz; done
-  for l in 1 6 9 12; do libdeflate-gzip -$l -c < $f > $out/comp/$p.libdeflate$l.gz; done
+  for l in 1 6 9 10 11 12; do libdeflate-gzip -$l -c < $f > $out/comp/$p.libdeflate$l.gz; done
   pigz -6 -c < $f > $out/comp/$p.pigz6.gz
-  for l in 5 9; do 7zz a -tgzip -mx=$l -si -so x.gz < $f > $out/comp/$p.7zip$l.gz 2>/dev/null; done
+  for l in 1 5 7 9; do 7zz a -tgzip -mx=$l -si -so x.gz < $f > $out/comp/$p.7zip$l.gz 2>/dev/null; done
   command -v zopfli >/dev/null && zopfli -c $f > $out/comp/$p.zopfli.gz || true
 done
 gzip -6 -c < $out/plain/storedheavy > $out/comp/storedheavy.gzip6.gz
