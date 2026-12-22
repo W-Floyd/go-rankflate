@@ -24,61 +24,61 @@ preflate-rs: `git@github.com:W-Floyd/preflate-rs.git` at `492d1ac9749d80024c031f
 
 | stream | comp KB | stored % | fitted | K=1 | K=4 | K=8 | K=16 | K=32 | K=chain | other ins | bits/match | bits/lit | hdr % of side | hdrs pred | ana MB/s K=32 | reb MB/s K=32 | ana MB/s chain | reb MB/s chain | preflate % | preflate ana MB/s | preflate rec MB/s |
 | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| go.7zip1 | 1490 | 0.0 | 7zip greedy fb=32 cycles=32 passes=1 | - | - | - | - | - | 0.002 | - | 0.000 | 0.0000 | 11.7 | 138/138 | 111 | 146 | 111 | 146 | 6.408 | 24 | 31 |
+| go.7zip1 | 1490 | 0.0 | 7zip greedy fb=32 cycles=32 passes=1 | - | - | - | - | - | 0.002 | - | 0.000 | 0.0000 | 11.7 | 138/138 | 112 | 145 | 112 | 145 | 6.408 | 24 | 32 |
 | go.7zip5 | 1381 | 0.0 | 7zip optimal fb=32 cycles=32 passes=1 | - | - | - | - | - | 0.002 | - | 0.000 | 0.0000 | 11.7 | 138/138 | 20 | 21 | 20 | 21 | fails | | |
 | go.7zip7 | 1359 | 0.0 | 7zip optimal fb=64 cycles=48 passes=3 | - | - | - | - | - | 0.004 | - | 0.000 | 0.0000 | 3.9 | 205/205 | - | - | 12 | 12 | fails | | |
 | go.7zip9 | 1350 | 0.0 | 7zip optimal fb=128 cycles=80 passes=10 | - | - | - | - | - | 0.006 | - | 0.000 | 0.0000 | 2.4 | 265/265 | - | - | 9 | 9 | fails | | |
-| go.gzip1 | 1759 | 0.0 | K4 lz0 g4 n8 ins4 | 9.010 | 0.003 | 3.617 | 5.232 | 6.020 | 0.003 | 20.999 | 0.000 | 0.0000 | 5.2 | 59/59 | 104 | 131 | 157 | 232 | 0.003 | 75 | 235 |
-| go.gzip6 | 1430 | 0.0 | K128 lz16 g8 n128 insall | 16.733 | 11.004 | 8.255 | 5.678 | 3.361 | 0.003 | 40.380 | 0.000 | 0.0000 | 5.1 | 51/51 | 80 | 92 | 58 | 75 | 0.173 | 34 | 47 |
-| go.gzip9 | 1418 | 0.0 | K4096 lz258 g32 n258 insall | 16.990 | 11.341 | 8.618 | 6.103 | 3.915 | 0.003 | 40.216 | 0.000 | 0.0000 | 5.1 | 51/51 | 71 | 80 | 38 | 45 | 0.006 | 24 | 38 |
-| go.libdeflate1 | 1593 | 0.0 | libdeflate table=1 | - | - | - | - | - | 0.002 | - | 0.000 | 0.0000 | 13.1 | 128/128 | - | - | 132 | 197 | 1.089 | 69 | 100 |
-| go.libdeflate10 | 1356 | 0.0 | K4096 lz258 g32 n258 insall | 20.542 | 16.957 | 15.258 | 13.755 | 12.536 | 10.440 | 51.258 | 1.812 | 0.4447 | 7.6 | 21/177 | 64 | 73 | 32 | 33 | fails | | |
-| go.libdeflate11 | 1349 | 0.0 | K4096 lz258 g32 n258 insall | 20.584 | 17.051 | 15.391 | 13.878 | 12.678 | 10.562 | 52.001 | 1.812 | 0.4531 | 8.0 | 26/192 | 65 | 72 | 31 | 33 | fails | | |
-| go.libdeflate12 | 1348 | 0.0 | K4096 lz258 g32 n258 insall | 20.615 | 17.083 | 15.416 | 13.904 | 12.697 | 10.548 | 52.122 | 1.811 | 0.4564 | 7.6 | 23/184 | 65 | 71 | 31 | 33 | fails | | |
-| go.libdeflate6 | 1426 | 0.0 | libdeflate table=6 | - | - | - | - | - | 0.018 | - | 0.000 | 0.0000 | 0.5 | 127/127 | - | - | 86 | 105 | 3.035 | 34 | 55 |
-| go.libdeflate9 | 1409 | 0.0 | libdeflate table=9 | - | - | - | - | - | 0.017 | - | 0.000 | 0.0000 | 0.5 | 116/116 | - | - | 47 | 52 | 3.582 | 23 | 36 |
-| go.pigz6 | 1431 | 0.0 | K128 lz16 g8 n128 insall | 16.743 | 11.021 | 8.275 | 5.699 | 3.385 | 0.031 | 40.385 | 0.001 | 0.0001 | 0.2 | 94/94 | 77 | 89 | 45 | 75 | 0.198 | 33 | 51 |
-| go.zlibng1 | 1681 | 0.0 | K4 lz0 g4 n8 ins4 ng | 5.075 | 0.003 | 1.705 | 2.391 | 2.666 | 0.003 | 16.878 | 0.000 | 0.0000 | 5.3 | 64/64 | 122 | 157 | 154 | 232 | 0.003 | 87 | 232 |
-| go.zlibng6 | 1434 | 0.0 | K128 lz16 g8 n128 insall ng | 12.296 | 6.954 | 4.893 | 3.102 | 1.689 | 0.003 | 34.342 | 0.000 | 0.0000 | 5.3 | 55/55 | 92 | 110 | 74 | 105 | 0.005 | 48 | 63 |
-| go.zlibng9 | 1422 | 0.0 | zlib-ng-slow table=9 | - | - | - | - | - | 0.010 | - | 0.001 | 0.0008 | 0.6 | 48/48 | - | - | 49 | 62 | 0.005 | 23 | 32 |
+| go.gzip1 | 1759 | 0.0 | K4 lz0 g4 n8 ins4 | 9.010 | 0.003 | 3.617 | 5.232 | 6.020 | 0.003 | 20.999 | 0.000 | 0.0000 | 5.2 | 59/59 | 104 | 129 | 154 | 235 | 0.003 | 75 | 238 |
+| go.gzip6 | 1430 | 0.0 | K128 lz16 g8 n128 insall | 16.733 | 11.004 | 8.255 | 5.678 | 3.361 | 0.003 | 40.380 | 0.000 | 0.0000 | 5.1 | 51/51 | 78 | 91 | 58 | 75 | 0.173 | 33 | 48 |
+| go.gzip9 | 1418 | 0.0 | K4096 lz258 g32 n258 insall | 16.990 | 11.341 | 8.618 | 6.103 | 3.915 | 0.003 | 40.216 | 0.000 | 0.0000 | 5.1 | 51/51 | 69 | 79 | 38 | 45 | 0.006 | 24 | 34 |
+| go.libdeflate1 | 1593 | 0.0 | libdeflate table=1 | - | - | - | - | - | 0.002 | - | 0.000 | 0.0000 | 13.1 | 128/128 | - | - | 131 | 210 | 1.089 | 69 | 92 |
+| go.libdeflate10 | 1356 | 0.0 | libdeflate table=10 | - | - | - | - | - | 0.002 | - | 0.000 | 0.0000 | 12.1 | 177/177 | - | - | 14 | 14 | fails | | |
+| go.libdeflate11 | 1349 | 0.0 | libdeflate table=11 | - | - | - | - | - | 0.002 | - | 0.000 | 0.0000 | 12.2 | 192/192 | - | - | 9 | 9 | fails | | |
+| go.libdeflate12 | 1348 | 0.0 | libdeflate table=12 | - | - | - | - | - | 0.002 | - | 0.000 | 0.0000 | 12.1 | 184/184 | - | - | 7 | 7 | fails | | |
+| go.libdeflate6 | 1426 | 0.0 | libdeflate table=6 | - | - | - | - | - | 0.018 | - | 0.000 | 0.0000 | 0.5 | 127/127 | - | - | 85 | 104 | 3.035 | 34 | 56 |
+| go.libdeflate9 | 1409 | 0.0 | libdeflate table=9 | - | - | - | - | - | 0.017 | - | 0.000 | 0.0000 | 0.5 | 116/116 | - | - | 47 | 52 | 3.582 | 23 | 39 |
+| go.pigz6 | 1431 | 0.0 | K128 lz16 g8 n128 insall | 16.743 | 11.021 | 8.275 | 5.699 | 3.385 | 0.031 | 40.385 | 0.001 | 0.0001 | 0.2 | 94/94 | 78 | 90 | 45 | 75 | 0.198 | 33 | 42 |
+| go.zlibng1 | 1681 | 0.0 | K4 lz0 g4 n8 ins4 ng | 5.075 | 0.003 | 1.705 | 2.391 | 2.666 | 0.003 | 16.878 | 0.000 | 0.0000 | 5.3 | 64/64 | 124 | 158 | 157 | 237 | 0.003 | 88 | 232 |
+| go.zlibng6 | 1434 | 0.0 | K128 lz16 g8 n128 insall ng | 12.296 | 6.954 | 4.893 | 3.102 | 1.689 | 0.003 | 34.342 | 0.000 | 0.0000 | 5.3 | 55/55 | 90 | 109 | 72 | 105 | 0.005 | 48 | 67 |
+| go.zlibng9 | 1422 | 0.0 | zlib-ng-slow table=9 | - | - | - | - | - | 0.010 | - | 0.001 | 0.0008 | 0.6 | 48/48 | - | - | 49 | 61 | 0.005 | 24 | 40 |
 | go.zopfli | 1344 | 0.0 | K4096 lz258 g32 n258 insall | 19.937 | 16.215 | 14.484 | 12.942 | 11.698 | 9.561 | 51.541 | 1.686 | 0.4423 | 4.8 | 1/101 | 66 | 74 | 32 | 34 | fails | | |
-| json.7zip1 | 1054 | 0.0 | 7zip greedy fb=32 cycles=32 passes=1 | - | - | - | - | - | 0.003 | - | 0.000 | 0.0000 | 11.7 | 142/142 | 164 | 204 | 164 | 204 | 6.698 | 31 | 37 |
-| json.7zip5 | 976 | 0.0 | 7zip optimal fb=32 cycles=32 passes=1 | - | - | - | - | - | 0.003 | - | 0.000 | 0.0000 | 11.7 | 147/147 | 17 | 17 | 17 | 17 | fails | | |
+| json.7zip1 | 1054 | 0.0 | 7zip greedy fb=32 cycles=32 passes=1 | - | - | - | - | - | 0.003 | - | 0.000 | 0.0000 | 11.7 | 142/142 | 166 | 210 | 166 | 210 | 6.698 | 31 | 36 |
+| json.7zip5 | 976 | 0.0 | 7zip optimal fb=32 cycles=32 passes=1 | - | - | - | - | - | 0.003 | - | 0.000 | 0.0000 | 11.7 | 147/147 | 17 | 18 | 17 | 18 | fails | | |
 | json.7zip7 | 940 | 0.0 | 7zip optimal fb=64 cycles=48 passes=3 | - | - | - | - | - | 0.007 | - | 0.000 | 0.0000 | 3.2 | 259/259 | - | - | 10 | 10 | fails | | |
 | json.7zip9 | 929 | 0.0 | 7zip optimal fb=128 cycles=80 passes=10 | - | - | - | - | - | 0.010 | - | 0.000 | 0.0000 | 2.2 | 316/316 | - | - | 7 | 7 | fails | | |
-| json.gzip1 | 1235 | 0.0 | K4 lz0 g4 n8 ins4 | 5.953 | 0.004 | 2.219 | 3.179 | 3.520 | 0.004 | 18.369 | 0.000 | 0.0000 | 5.0 | 48/48 | 166 | 208 | 224 | 330 | 0.003 | 115 | 345 |
-| json.gzip6 | 1006 | 0.0 | K128 lz16 g8 n128 insall | 13.167 | 8.731 | 6.436 | 4.150 | 2.346 | 0.005 | 29.442 | 0.000 | 0.0000 | 4.8 | 44/44 | 125 | 145 | 90 | 135 | 0.242 | 54 | 75 |
-| json.gzip9 | 979 | 0.0 | K4096 lz258 g32 n258 insall | 13.742 | 9.534 | 7.396 | 5.260 | 3.672 | 0.005 | 29.885 | 0.000 | 0.0000 | 4.8 | 44/44 | 89 | 101 | 40 | 48 | 0.007 | 26 | 44 |
-| json.libdeflate1 | 1122 | 0.0 | libdeflate table=1 | - | - | - | - | - | 0.002 | - | 0.000 | 0.0000 | 13.3 | 131/131 | - | - | 172 | 265 | 1.042 | 88 | 130 |
-| json.libdeflate10 | 932 | 0.0 | K4096 lz258 g32 n258 insall | 16.785 | 14.291 | 13.147 | 12.115 | 11.279 | 8.935 | 34.593 | 2.435 | 0.1407 | 11.9 | 15/173 | 74 | 85 | 28 | 30 | fails | | |
-| json.libdeflate11 | 914 | 0.0 | K4096 lz258 g32 n258 insall | 16.425 | 14.163 | 13.117 | 12.187 | 11.437 | 9.003 | 33.936 | 2.608 | 0.1167 | 13.5 | 17/195 | 68 | 78 | 26 | 27 | fails | | |
-| json.libdeflate12 | 911 | 0.0 | K4096 lz258 g32 n258 insall | 16.287 | 14.117 | 13.187 | 12.340 | 11.653 | 9.307 | 33.712 | 2.765 | 0.1153 | 12.0 | 31/197 | 65 | 77 | 25 | 26 | fails | | |
-| json.libdeflate6 | 980 | 0.0 | libdeflate table=6 | - | - | - | - | - | 0.029 | - | 0.000 | 0.0000 | 0.5 | 152/152 | - | - | 125 | 149 | 4.669 | 55 | 71 |
-| json.libdeflate9 | 950 | 0.0 | libdeflate table=9 | - | - | - | - | - | 0.028 | - | 0.000 | 0.0000 | 0.5 | 138/138 | - | - | 58 | 63 | 4.386 | 30 | 40 |
-| json.pigz6 | 1004 | 0.0 | K128 lz16 g8 n128 insall | 13.222 | 8.780 | 6.483 | 4.193 | 2.386 | 0.041 | 29.542 | 0.002 | 0.0000 | 0.2 | 79/79 | 121 | 142 | 63 | 127 | 0.277 | 53 | 81 |
-| json.zlibng1 | 1183 | 0.0 | K4 lz0 g4 n8 ins4 ng | 3.077 | 0.004 | 0.860 | 1.178 | 1.338 | 0.004 | 14.384 | 0.000 | 0.0000 | 5.1 | 53/53 | 194 | 251 | 239 | 349 | 0.004 | 133 | 354 |
-| json.zlibng6 | 998 | 0.0 | K128 lz16 g8 n128 insall ng | 9.685 | 5.640 | 4.148 | 2.856 | 1.759 | 0.005 | 24.991 | 0.000 | 0.0000 | 4.9 | 47/47 | 139 | 164 | 103 | 159 | 0.005 | 69 | 98 |
-| json.zlibng9 | 985 | 0.0 | zlib-ng-slow table=9 | - | - | - | - | - | 0.007 | - | 0.001 | 0.0002 | 1.3 | 42/42 | - | - | 68 | 92 | fails | | |
-| json.zopfli | 914 | 0.0 | K4096 lz258 g32 n258 insall | 16.417 | 14.067 | 12.930 | 11.888 | 11.049 | 8.299 | 35.506 | 2.281 | 0.1356 | 8.4 | 1/113 | 69 | 83 | 29 | 31 | fails | | |
-| md.7zip1 | 2492 | 0.0 | 7zip greedy fb=32 cycles=32 passes=1 | - | - | - | - | - | 0.001 | - | 0.000 | 0.0000 | 11.7 | 140/140 | 74 | 93 | 74 | 93 | fails | | |
-| md.7zip5 | 2310 | 0.0 | 7zip optimal fb=32 cycles=32 passes=1 | - | - | - | - | - | 0.001 | - | 0.000 | 0.0000 | 11.7 | 140/140 | 17 | 17 | 17 | 17 | fails | | |
-| md.7zip7 | 2297 | 0.0 | 7zip optimal fb=64 cycles=48 passes=3 | - | - | - | - | - | 0.002 | - | 0.000 | 0.0000 | 3.9 | 187/187 | - | - | 11 | 11 | fails | | |
+| json.gzip1 | 1235 | 0.0 | K4 lz0 g4 n8 ins4 | 5.953 | 0.004 | 2.219 | 3.179 | 3.520 | 0.004 | 18.369 | 0.000 | 0.0000 | 5.0 | 48/48 | 166 | 213 | 230 | 327 | 0.003 | 117 | 357 |
+| json.gzip6 | 1006 | 0.0 | K128 lz16 g8 n128 insall | 13.167 | 8.731 | 6.436 | 4.150 | 2.346 | 0.005 | 29.442 | 0.000 | 0.0000 | 4.8 | 44/44 | 124 | 144 | 88 | 133 | 0.242 | 55 | 82 |
+| json.gzip9 | 979 | 0.0 | K4096 lz258 g32 n258 insall | 13.742 | 9.534 | 7.396 | 5.260 | 3.672 | 0.005 | 29.885 | 0.000 | 0.0000 | 4.8 | 44/44 | 88 | 101 | 41 | 48 | 0.007 | 26 | 42 |
+| json.libdeflate1 | 1122 | 0.0 | libdeflate table=1 | - | - | - | - | - | 0.002 | - | 0.000 | 0.0000 | 13.3 | 131/131 | - | - | 172 | 271 | 1.042 | 90 | 133 |
+| json.libdeflate10 | 932 | 0.0 | libdeflate table=10 | - | - | - | - | - | 0.003 | - | 0.000 | 0.0000 | 12.1 | 173/173 | - | - | 13 | 13 | fails | | |
+| json.libdeflate11 | 914 | 0.0 | libdeflate table=11 | - | - | - | - | - | 0.003 | - | 0.000 | 0.0000 | 12.2 | 195/195 | - | - | 8 | 8 | fails | | |
+| json.libdeflate12 | 911 | 0.0 | libdeflate table=12 | - | - | - | - | - | 0.003 | - | 0.000 | 0.0000 | 12.2 | 197/197 | - | - | 5 | 5 | fails | | |
+| json.libdeflate6 | 980 | 0.0 | libdeflate table=6 | - | - | - | - | - | 0.029 | - | 0.000 | 0.0000 | 0.5 | 152/152 | - | - | 121 | 145 | 4.669 | 55 | 71 |
+| json.libdeflate9 | 950 | 0.0 | libdeflate table=9 | - | - | - | - | - | 0.028 | - | 0.000 | 0.0000 | 0.5 | 138/138 | - | - | 57 | 63 | 4.386 | 30 | 41 |
+| json.pigz6 | 1004 | 0.0 | K128 lz16 g8 n128 insall | 13.222 | 8.780 | 6.483 | 4.193 | 2.386 | 0.041 | 29.542 | 0.002 | 0.0000 | 0.2 | 79/79 | 124 | 142 | 64 | 132 | 0.277 | 54 | 80 |
+| json.zlibng1 | 1183 | 0.0 | K4 lz0 g4 n8 ins4 ng | 3.077 | 0.004 | 0.860 | 1.178 | 1.338 | 0.004 | 14.384 | 0.000 | 0.0000 | 5.1 | 53/53 | 195 | 253 | 234 | 345 | 0.004 | 131 | 351 |
+| json.zlibng6 | 998 | 0.0 | K128 lz16 g8 n128 insall ng | 9.685 | 5.640 | 4.148 | 2.856 | 1.759 | 0.005 | 24.991 | 0.000 | 0.0000 | 4.9 | 47/47 | 138 | 161 | 103 | 163 | 0.005 | 69 | 96 |
+| json.zlibng9 | 985 | 0.0 | zlib-ng-slow table=9 | - | - | - | - | - | 0.007 | - | 0.001 | 0.0002 | 1.3 | 42/42 | - | - | 65 | 91 | fails | | |
+| json.zopfli | 914 | 0.0 | K4096 lz258 g32 n258 insall | 16.417 | 14.067 | 12.930 | 11.888 | 11.049 | 8.299 | 35.506 | 2.281 | 0.1356 | 8.4 | 1/113 | 67 | 80 | 28 | 30 | fails | | |
+| md.7zip1 | 2492 | 0.0 | 7zip greedy fb=32 cycles=32 passes=1 | - | - | - | - | - | 0.001 | - | 0.000 | 0.0000 | 11.7 | 140/140 | 72 | 93 | 72 | 93 | fails | | |
+| md.7zip5 | 2310 | 0.0 | 7zip optimal fb=32 cycles=32 passes=1 | - | - | - | - | - | 0.001 | - | 0.000 | 0.0000 | 11.7 | 140/140 | 16 | 17 | 16 | 17 | fails | | |
+| md.7zip7 | 2297 | 0.0 | 7zip optimal fb=64 cycles=48 passes=3 | - | - | - | - | - | 0.002 | - | 0.000 | 0.0000 | 3.9 | 187/187 | - | - | 10 | 11 | fails | | |
 | md.7zip9 | 2294 | 0.0 | 7zip optimal fb=128 cycles=80 passes=10 | - | - | - | - | - | 0.003 | - | 0.000 | 0.0000 | 2.9 | 227/227 | - | - | 9 | 9 | fails | | |
-| md.gzip1 | 2857 | 0.0 | K4 lz0 g4 n8 ins4 | 9.098 | 0.002 | 3.771 | 5.449 | 6.236 | 0.002 | 17.892 | 0.000 | 0.0000 | 5.9 | 96/96 | 62 | 78 | 97 | 146 | 0.002 | 46 | 149 |
-| md.gzip6 | 2394 | 0.0 | K128 lz16 g8 n128 insall | 15.288 | 10.547 | 7.970 | 5.408 | 3.093 | 0.002 | 37.375 | 0.000 | 0.0000 | 5.9 | 86/86 | 48 | 55 | 40 | 48 | 0.146 | 23 | 33 |
-| md.gzip9 | 2387 | 0.0 | K4096 lz258 g32 n258 insall | 15.422 | 10.714 | 8.172 | 5.663 | 3.437 | 0.002 | 37.443 | 0.000 | 0.0000 | 5.7 | 85/85 | 44 | 51 | 30 | 34 | 0.008 | 18 | 26 |
-| md.libdeflate1 | 2610 | 0.0 | libdeflate table=1 | - | - | - | - | - | 0.001 | - | 0.000 | 0.0000 | 13.1 | 131/131 | - | - | 91 | 146 | 0.948 | 48 | 67 |
-| md.libdeflate10 | 2297 | 0.0 | K4096 lz258 g32 n258 insall | 18.174 | 15.082 | 13.513 | 12.048 | 10.763 | 8.776 | 46.396 | 1.583 | 0.4047 | 6.5 | 15/182 | 41 | 46 | 25 | 27 | fails | | |
-| md.libdeflate11 | 2294 | 0.0 | K4096 lz258 g32 n258 insall | 18.240 | 15.159 | 13.604 | 12.138 | 10.858 | 8.842 | 47.453 | 1.586 | 0.4054 | 6.9 | 20/196 | 41 | 46 | 25 | 28 | fails | | |
-| md.libdeflate12 | 2294 | 0.0 | K4096 lz258 g32 n258 insall | 18.260 | 15.184 | 13.637 | 12.178 | 10.906 | 8.887 | 46.076 | 1.592 | 0.4069 | 6.9 | 25/206 | 40 | 46 | 25 | 27 | fails | | |
-| md.libdeflate6 | 2394 | 0.0 | libdeflate table=6 | - | - | - | - | - | 0.011 | - | 0.000 | 0.0000 | 0.4 | 128/128 | - | - | 56 | 67 | 2.466 | 27 | 41 |
-| md.libdeflate9 | 2369 | 0.0 | libdeflate table=9 | - | - | - | - | - | 0.011 | - | 0.000 | 0.0000 | 0.5 | 117/117 | - | - | 35 | 40 | 3.469 | 21 | 31 |
-| md.pigz6 | 2395 | 0.0 | K128 lz16 g8 n128 insall | 15.297 | 10.559 | 7.983 | 5.423 | 3.109 | 0.019 | 37.377 | 0.000 | 0.0000 | 0.3 | 122/122 | 47 | 56 | 34 | 48 | 0.160 | 23 | 28 |
-| md.zlibng1 | 2706 | 0.0 | K4 lz0 g4 n8 ins4 ng | 5.127 | 0.002 | 1.637 | 2.294 | 2.589 | 0.002 | 14.036 | 0.000 | 0.0000 | 6.1 | 106/106 | 74 | 95 | 94 | 141 | 0.002 | 54 | 144 |
-| md.zlibng6 | 2393 | 0.0 | K128 lz16 g8 n128 insall ng | 10.981 | 6.334 | 4.347 | 2.691 | 1.436 | 0.002 | 31.097 | 0.000 | 0.0000 | 5.8 | 92/92 | 57 | 68 | 54 | 70 | 0.004 | 32 | 46 |
+| md.gzip1 | 2857 | 0.0 | K4 lz0 g4 n8 ins4 | 9.098 | 0.002 | 3.771 | 5.449 | 6.236 | 0.002 | 17.892 | 0.000 | 0.0000 | 5.9 | 96/96 | 62 | 78 | 99 | 144 | 0.002 | 46 | 150 |
+| md.gzip6 | 2394 | 0.0 | K128 lz16 g8 n128 insall | 15.288 | 10.547 | 7.970 | 5.408 | 3.093 | 0.002 | 37.375 | 0.000 | 0.0000 | 5.9 | 86/86 | 48 | 55 | 41 | 49 | 0.146 | 23 | 35 |
+| md.gzip9 | 2387 | 0.0 | K4096 lz258 g32 n258 insall | 15.422 | 10.714 | 8.172 | 5.663 | 3.437 | 0.002 | 37.443 | 0.000 | 0.0000 | 5.7 | 85/85 | 43 | 50 | 29 | 34 | 0.008 | 18 | 27 |
+| md.libdeflate1 | 2610 | 0.0 | libdeflate table=1 | - | - | - | - | - | 0.001 | - | 0.000 | 0.0000 | 13.1 | 131/131 | - | - | 91 | 149 | 0.948 | 46 | 72 |
+| md.libdeflate10 | 2297 | 0.0 | libdeflate table=10 | - | - | - | - | - | 0.001 | - | 0.000 | 0.0000 | 12.1 | 182/182 | - | - | 12 | 13 | fails | | |
+| md.libdeflate11 | 2294 | 0.0 | libdeflate table=11 | - | - | - | - | - | 0.001 | - | 0.000 | 0.0000 | 12.2 | 196/196 | - | - | 9 | 9 | fails | | |
+| md.libdeflate12 | 2294 | 0.0 | libdeflate table=12 | - | - | - | - | - | 0.001 | - | 0.000 | 0.0000 | 12.2 | 206/206 | - | - | 8 | 8 | fails | | |
+| md.libdeflate6 | 2394 | 0.0 | libdeflate table=6 | - | - | - | - | - | 0.011 | - | 0.000 | 0.0000 | 0.4 | 128/128 | - | - | 56 | 68 | 2.466 | 27 | 40 |
+| md.libdeflate9 | 2369 | 0.0 | libdeflate table=9 | - | - | - | - | - | 0.011 | - | 0.000 | 0.0000 | 0.5 | 117/117 | - | - | 35 | 40 | 3.469 | 20 | 30 |
+| md.pigz6 | 2395 | 0.0 | K128 lz16 g8 n128 insall | 15.297 | 10.559 | 7.983 | 5.423 | 3.109 | 0.019 | 37.377 | 0.000 | 0.0000 | 0.3 | 122/122 | 47 | 55 | 34 | 48 | 0.160 | 23 | 33 |
+| md.zlibng1 | 2706 | 0.0 | K4 lz0 g4 n8 ins4 ng | 5.127 | 0.002 | 1.637 | 2.294 | 2.589 | 0.002 | 14.036 | 0.000 | 0.0000 | 6.1 | 106/106 | 75 | 96 | 94 | 141 | 0.002 | 54 | 145 |
+| md.zlibng6 | 2393 | 0.0 | K128 lz16 g8 n128 insall ng | 10.981 | 6.334 | 4.347 | 2.691 | 1.436 | 0.002 | 31.097 | 0.000 | 0.0000 | 5.8 | 92/92 | 58 | 67 | 53 | 69 | 0.004 | 32 | 46 |
 | md.zlibng9 | 2388 | 0.0 | zlib-ng-slow table=9 | - | - | - | - | - | 0.005 | - | 0.001 | 0.0004 | 0.9 | 81/81 | - | - | 38 | 46 | fails | | |
-| md.zopfli | 2288 | 0.0 | K4096 lz258 g32 n258 insall | 17.687 | 14.426 | 12.808 | 11.301 | 9.998 | 7.976 | 45.355 | 1.455 | 0.4014 | 4.1 | 1/102 | 41 | 47 | 26 | 28 | fails | | |
-| storedheavy.gzip6 | 26359 | 76.7 | K128 lz16 g8 n128 insall | 0.296 | 0.196 | 0.152 | 0.109 | 0.070 | 0.010 | 0.696 | 0.000 | 0.0000 | 0.1 | 304/304 | 141 | 164 | 141 | 159 | 0.008 | 47 | 25 |
+| md.zopfli | 2288 | 0.0 | K4096 lz258 g32 n258 insall | 17.687 | 14.426 | 12.808 | 11.301 | 9.998 | 7.976 | 45.355 | 1.455 | 0.4014 | 4.1 | 1/102 | 41 | 46 | 26 | 28 | fails | | |
+| storedheavy.gzip6 | 26359 | 76.7 | K128 lz16 g8 n128 insall | 0.296 | 0.196 | 0.152 | 0.109 | 0.070 | 0.010 | 0.696 | 0.000 | 0.0000 | 0.1 | 304/304 | 139 | 162 | 123 | 157 | 0.008 | 47 | 29 |
 <!-- CORPUS:END -->
 
 <!-- BENCHMARKS:START (generated by `cd benchmarks && go run . go`; do not edit by hand) -->
@@ -89,171 +89,171 @@ preflate-rs: `git@github.com:W-Floyd/preflate-rs.git` at `492d1ac9749d80024c031f
 
 | benchmark | ns/op | MB/s | B/op | allocs/op |
 | --- | ---: | ---: | ---: | ---: |
-| BenchmarkDetect/go.7zip1 | 15252325 |  | 24570002 | 513 |
-| BenchmarkDetect/go.7zip5 | 38090038 |  | 24803869 | 522 |
-| BenchmarkDetect/go.7zip7 | 69045180 |  | 25273331 | 601 |
-| BenchmarkDetect/go.7zip9 | 114723676 |  | 24532689 | 668 |
-| BenchmarkDetect/go.gzip1 | 120752514 |  | 38398792 | 2663 |
-| BenchmarkDetect/go.gzip6 | 149003149 |  | 36280243 | 2543 |
-| BenchmarkDetect/go.gzip9 | 177152167 |  | 36964090 | 2623 |
-| BenchmarkDetect/go.libdeflate1 | 11624761 |  | 22886424 | 480 |
-| BenchmarkDetect/go.libdeflate10 | 204218458 |  | 33894084 | 2903 |
-| BenchmarkDetect/go.libdeflate11 | 209561100 |  | 33531992 | 2989 |
-| BenchmarkDetect/go.libdeflate12 | 207194792 |  | 32942334 | 2933 |
-| BenchmarkDetect/go.libdeflate6 | 12838036 |  | 24043896 | 494 |
-| BenchmarkDetect/go.libdeflate9 | 15861501 |  | 23989734 | 495 |
-| BenchmarkDetect/go.pigz6 | 147133048 |  | 35275029 | 2599 |
-| BenchmarkDetect/go.zlibng1 | 118791764 |  | 41315913 | 3636 |
-| BenchmarkDetect/go.zlibng6 | 146430482 |  | 40887507 | 3583 |
-| BenchmarkDetect/go.zlibng9 | 175521847 |  | 38650958 | 2647 |
-| BenchmarkDetect/go.zopfli | 205517842 |  | 37744804 | 2892 |
-| BenchmarkDetect/json.7zip1 | 8342481 |  | 20909407 | 474 |
-| BenchmarkDetect/json.7zip5 | 23578268 |  | 20995376 | 493 |
-| BenchmarkDetect/json.7zip7 | 66597607 |  | 19750953 | 584 |
-| BenchmarkDetect/json.7zip9 | 137586099 |  | 20029382 | 633 |
-| BenchmarkDetect/json.gzip1 | 40772967 |  | 27538790 | 2336 |
-| BenchmarkDetect/json.gzip6 | 53574135 |  | 25491385 | 2232 |
-| BenchmarkDetect/json.gzip9 | 85218119 |  | 26102148 | 2309 |
-| BenchmarkDetect/json.libdeflate1 | 5823775 |  | 19191506 | 386 |
-| BenchmarkDetect/json.libdeflate10 | 116466643 |  | 23519532 | 2516 |
-| BenchmarkDetect/json.libdeflate11 | 134600104 |  | 26373899 | 2588 |
-| BenchmarkDetect/json.libdeflate12 | 139254109 |  | 25875600 | 2608 |
-| BenchmarkDetect/json.libdeflate6 | 7210321 |  | 20154748 | 404 |
-| BenchmarkDetect/json.libdeflate9 | 15433164 |  | 17988555 | 393 |
-| BenchmarkDetect/json.pigz6 | 54598768 |  | 26152052 | 2247 |
-| BenchmarkDetect/json.zlibng1 | 49286403 |  | 32491719 | 3333 |
-| BenchmarkDetect/json.zlibng6 | 58703882 |  | 30764631 | 3189 |
-| BenchmarkDetect/json.zlibng9 | 88806503 |  | 32294375 | 2333 |
-| BenchmarkDetect/json.zopfli | 136828698 |  | 25424342 | 2619 |
-| BenchmarkDetect/md.7zip1 | 17430627 |  | 25188062 | 526 |
-| BenchmarkDetect/md.7zip5 | 36597596 |  | 24839034 | 548 |
-| BenchmarkDetect/md.7zip7 | 84684840 |  | 25317255 | 665 |
-| BenchmarkDetect/md.7zip9 | 148983845 |  | 26002137 | 777 |
-| BenchmarkDetect/md.gzip1 | 118803102 |  | 38876554 | 2646 |
-| BenchmarkDetect/md.gzip6 | 149231655 |  | 37737150 | 2528 |
-| BenchmarkDetect/md.gzip9 | 183613146 |  | 38416293 | 2610 |
-| BenchmarkDetect/md.libdeflate1 | 13760710 |  | 24312926 | 438 |
-| BenchmarkDetect/md.libdeflate10 | 218883167 |  | 36467923 | 3055 |
-| BenchmarkDetect/md.libdeflate11 | 218715392 |  | 33692704 | 3008 |
-| BenchmarkDetect/md.libdeflate12 | 219276633 |  | 35453657 | 3016 |
-| BenchmarkDetect/md.libdeflate6 | 15045138 |  | 25675965 | 479 |
-| BenchmarkDetect/md.libdeflate9 | 16889912 |  | 23276117 | 469 |
-| BenchmarkDetect/md.pigz6 | 149084762 |  | 37862865 | 2574 |
-| BenchmarkDetect/md.zlibng1 | 123251518 |  | 43603404 | 3602 |
-| BenchmarkDetect/md.zlibng6 | 151125738 |  | 43251862 | 3543 |
-| BenchmarkDetect/md.zlibng9 | 183499680 |  | 39974813 | 2653 |
-| BenchmarkDetect/md.zopfli | 214459825 |  | 37669361 | 2875 |
-| BenchmarkDetect/storedheavy.gzip6 | 173102493 |  | 78670085 | 5593 |
-| BenchmarkAnalyze/go.7zip1 | 70970633 | 118.20 | 79611251 | 572 |
-| BenchmarkAnalyze/go.7zip5 | 413336667 | 20.29 | 79745240 | 582 |
-| BenchmarkAnalyze/go.7zip7 | 712717625 | 11.77 | 80135860 | 783 |
-| BenchmarkAnalyze/go.7zip9 | 904073750 | 9.28 | 75894328 | 992 |
-| BenchmarkAnalyze/go.gzip1 | 51433689 | 163.10 | 77553988 | 364 |
-| BenchmarkAnalyze/go.gzip6 | 140017172 | 59.91 | 91211739 | 339 |
-| BenchmarkAnalyze/go.gzip9 | 216950592 | 38.67 | 105009972 | 342 |
-| BenchmarkAnalyze/go.libdeflate1 | 60692474 | 138.21 | 83654607 | 642 |
-| BenchmarkAnalyze/go.libdeflate10 | 267608636 | 31.35 | 79156262 | 781 |
-| BenchmarkAnalyze/go.libdeflate11 | 271903917 | 30.85 | 69567618 | 816 |
-| BenchmarkAnalyze/go.libdeflate12 | 270211010 | 31.04 | 69976776 | 793 |
-| BenchmarkAnalyze/go.libdeflate6 | 93574385 | 89.65 | 77867014 | 630 |
-| BenchmarkAnalyze/go.libdeflate9 | 175532799 | 47.79 | 78182734 | 594 |
-| BenchmarkAnalyze/go.pigz6 | 184955771 | 45.35 | 73200789 | 559 |
-| BenchmarkAnalyze/go.zlibng1 | 52223028 | 160.63 | 73217355 | 392 |
-| BenchmarkAnalyze/go.zlibng6 | 111338093 | 75.34 | 90819738 | 352 |
-| BenchmarkAnalyze/go.zlibng9 | 168590840 | 49.76 | 107282172 | 339 |
-| BenchmarkAnalyze/go.zopfli | 261716635 | 32.05 | 73964888 | 615 |
-| BenchmarkAnalyze/json.7zip1 | 48733889 | 172.13 | 71089926 | 583 |
-| BenchmarkAnalyze/json.7zip5 | 493559111 | 17.00 | 74266938 | 635 |
-| BenchmarkAnalyze/json.7zip7 | 812268083 | 10.33 | 66308840 | 986 |
-| BenchmarkAnalyze/json.7zip9 | 1162973041 | 7.21 | 68634336 | 1141 |
-| BenchmarkAnalyze/json.gzip1 | 34933193 | 240.13 | 69311190 | 336 |
-| BenchmarkAnalyze/json.gzip6 | 91020528 | 92.16 | 74865162 | 324 |
-| BenchmarkAnalyze/json.gzip9 | 204551217 | 41.01 | 110370700 | 328 |
-| BenchmarkAnalyze/json.libdeflate1 | 46994710 | 178.50 | 66016689 | 620 |
-| BenchmarkAnalyze/json.libdeflate10 | 294329364 | 28.50 | 68251982 | 734 |
-| BenchmarkAnalyze/json.libdeflate11 | 314757198 | 26.65 | 77363932 | 839 |
-| BenchmarkAnalyze/json.libdeflate12 | 340158625 | 24.66 | 65132176 | 818 |
-| BenchmarkAnalyze/json.libdeflate6 | 63655683 | 131.78 | 64927683 | 677 |
-| BenchmarkAnalyze/json.libdeflate9 | 140688505 | 59.63 | 65147302 | 642 |
-| BenchmarkAnalyze/json.pigz6 | 129856906 | 64.60 | 73370785 | 533 |
-| BenchmarkAnalyze/json.zlibng1 | 34206902 | 245.23 | 63363849 | 355 |
-| BenchmarkAnalyze/json.zlibng6 | 77078003 | 108.83 | 103909130 | 343 |
-| BenchmarkAnalyze/json.zlibng9 | 119697509 | 70.08 | 82637611 | 309 |
-| BenchmarkAnalyze/json.zopfli | 287407062 | 29.19 | 65260702 | 661 |
-| BenchmarkAnalyze/md.7zip1 | 108935142 | 77.01 | 89722254 | 582 |
-| BenchmarkAnalyze/md.7zip5 | 507563125 | 16.53 | 93047404 | 568 |
-| BenchmarkAnalyze/md.7zip7 | 790108584 | 10.62 | 86475044 | 732 |
-| BenchmarkAnalyze/md.7zip9 | 893924708 | 9.38 | 88569624 | 878 |
-| BenchmarkAnalyze/md.gzip1 | 82333357 | 101.89 | 88410288 | 518 |
-| BenchmarkAnalyze/md.gzip6 | 207906475 | 40.35 | 92829196 | 495 |
-| BenchmarkAnalyze/md.gzip9 | 275810010 | 30.41 | 95062348 | 498 |
-| BenchmarkAnalyze/md.libdeflate1 | 86048981 | 97.49 | 84431251 | 626 |
-| BenchmarkAnalyze/md.libdeflate10 | 323344386 | 25.94 | 86464520 | 803 |
-| BenchmarkAnalyze/md.libdeflate11 | 324789781 | 25.83 | 86636762 | 838 |
-| BenchmarkAnalyze/md.libdeflate12 | 325581875 | 25.76 | 86073940 | 918 |
-| BenchmarkAnalyze/md.libdeflate6 | 143068149 | 58.63 | 84607321 | 662 |
-| BenchmarkAnalyze/md.libdeflate9 | 228670767 | 36.68 | 79273566 | 618 |
-| BenchmarkAnalyze/md.pigz6 | 239023500 | 35.10 | 89439638 | 633 |
-| BenchmarkAnalyze/md.zlibng1 | 83933782 | 99.94 | 89249478 | 560 |
-| BenchmarkAnalyze/md.zlibng6 | 148610976 | 56.45 | 84385880 | 524 |
-| BenchmarkAnalyze/md.zlibng9 | 210011758 | 39.94 | 90851372 | 507 |
-| BenchmarkAnalyze/md.zopfli | 313195229 | 26.78 | 87577270 | 597 |
-| BenchmarkAnalyze/storedheavy.gzip6 | 196941694 | 144.13 | 183090616 | 2490 |
-| BenchmarkRebuild/go.7zip1 | 57175648 | 146.72 | 14208583 | 189 |
-| BenchmarkRebuild/go.7zip5 | 396282236 | 21.17 | 15602506 | 211 |
-| BenchmarkRebuild/go.7zip7 | 695249875 | 12.07 | 16404240 | 299 |
-| BenchmarkRebuild/go.7zip9 | 881017375 | 9.52 | 16415376 | 359 |
-| BenchmarkRebuild/go.gzip1 | 35115766 | 238.88 | 14041972 | 100 |
-| BenchmarkRebuild/go.gzip6 | 110490546 | 75.92 | 14034751 | 92 |
-| BenchmarkRebuild/go.gzip9 | 187034479 | 44.85 | 14067700 | 92 |
-| BenchmarkRebuild/go.libdeflate1 | 39599574 | 211.84 | 14300954 | 177 |
-| BenchmarkRebuild/go.libdeflate10 | 253461354 | 33.10 | 14595304 | 222 |
-| BenchmarkRebuild/go.libdeflate11 | 258300104 | 32.48 | 14459054 | 237 |
-| BenchmarkRebuild/go.libdeflate12 | 260530156 | 32.20 | 14646190 | 230 |
-| BenchmarkRebuild/go.libdeflate6 | 79821893 | 105.09 | 15113779 | 180 |
-| BenchmarkRebuild/go.libdeflate9 | 160671292 | 52.21 | 15126065 | 170 |
-| BenchmarkRebuild/go.pigz6 | 112042167 | 74.87 | 14041657 | 135 |
-| BenchmarkRebuild/go.zlibng1 | 35569395 | 235.84 | 14037073 | 106 |
-| BenchmarkRebuild/go.zlibng6 | 80437622 | 104.29 | 14035491 | 96 |
-| BenchmarkRebuild/go.zlibng9 | 135733010 | 61.80 | 14034331 | 89 |
-| BenchmarkRebuild/go.zopfli | 247829142 | 33.85 | 15509304 | 149 |
-| BenchmarkRebuild/json.7zip1 | 40113622 | 209.12 | 14301312 | 196 |
-| BenchmarkRebuild/json.7zip5 | 500667542 | 16.75 | 16604440 | 236 |
-| BenchmarkRebuild/json.7zip7 | 798055771 | 10.51 | 14556044 | 329 |
-| BenchmarkRebuild/json.7zip9 | 1142860750 | 7.34 | 13358624 | 383 |
-| BenchmarkRebuild/json.gzip1 | 24490530 | 342.52 | 14042736 | 90 |
-| BenchmarkRebuild/json.gzip6 | 63173924 | 132.79 | 14044492 | 84 |
-| BenchmarkRebuild/json.gzip9 | 171602021 | 48.88 | 14033692 | 84 |
-| BenchmarkRebuild/json.libdeflate1 | 30952818 | 271.01 | 14384936 | 181 |
-| BenchmarkRebuild/json.libdeflate10 | 276560166 | 30.33 | 14799994 | 220 |
-| BenchmarkRebuild/json.libdeflate11 | 304583604 | 27.54 | 14803518 | 242 |
-| BenchmarkRebuild/json.libdeflate12 | 320024000 | 26.21 | 14803834 | 244 |
-| BenchmarkRebuild/json.libdeflate6 | 55337462 | 151.59 | 16512727 | 208 |
-| BenchmarkRebuild/json.libdeflate9 | 133122193 | 63.01 | 16027043 | 193 |
-| BenchmarkRebuild/json.pigz6 | 63551296 | 132.00 | 14061023 | 119 |
-| BenchmarkRebuild/json.zlibng1 | 23993086 | 349.63 | 14055146 | 94 |
-| BenchmarkRebuild/json.zlibng6 | 52070013 | 161.10 | 14034000 | 87 |
-| BenchmarkRebuild/json.zlibng9 | 91660872 | 91.52 | 14033163 | 82 |
-| BenchmarkRebuild/json.zopfli | 269501219 | 31.13 | 13921994 | 158 |
-| BenchmarkRebuild/md.7zip1 | 90511055 | 92.68 | 14386189 | 197 |
-| BenchmarkRebuild/md.7zip5 | 485739861 | 17.27 | 14123130 | 189 |
-| BenchmarkRebuild/md.7zip7 | 765964438 | 10.95 | 14280112 | 254 |
-| BenchmarkRebuild/md.7zip9 | 878438688 | 9.55 | 14286560 | 294 |
-| BenchmarkRebuild/md.gzip1 | 56857662 | 147.54 | 14042048 | 138 |
-| BenchmarkRebuild/md.gzip6 | 170336931 | 49.25 | 14040218 | 128 |
-| BenchmarkRebuild/md.gzip9 | 244324342 | 34.33 | 14040057 | 127 |
-| BenchmarkRebuild/md.libdeflate1 | 56698196 | 147.95 | 14385171 | 182 |
-| BenchmarkRebuild/md.libdeflate10 | 302938104 | 27.69 | 14833720 | 229 |
-| BenchmarkRebuild/md.libdeflate11 | 300342666 | 27.93 | 14835960 | 243 |
-| BenchmarkRebuild/md.libdeflate12 | 305692990 | 27.44 | 14837560 | 253 |
-| BenchmarkRebuild/md.libdeflate6 | 120883727 | 69.39 | 15336832 | 183 |
-| BenchmarkRebuild/md.libdeflate9 | 205687233 | 40.78 | 15375348 | 173 |
-| BenchmarkRebuild/md.pigz6 | 171417570 | 48.94 | 14045978 | 164 |
-| BenchmarkRebuild/md.zlibng1 | 58400533 | 143.64 | 14043648 | 148 |
-| BenchmarkRebuild/md.zlibng6 | 118650042 | 70.70 | 14041387 | 134 |
-| BenchmarkRebuild/md.zlibng9 | 179827486 | 46.65 | 14039370 | 123 |
-| BenchmarkRebuild/md.zopfli | 293681250 | 28.56 | 15509004 | 151 |
-| BenchmarkRebuild/storedheavy.gzip6 | 173267702 | 163.82 | 34106230 | 371 |
+| BenchmarkDetect/go.7zip1 | 14896519 |  | 24817029 | 538 |
+| BenchmarkDetect/go.7zip5 | 37515070 |  | 25089526 | 548 |
+| BenchmarkDetect/go.7zip7 | 67895750 |  | 24825292 | 612 |
+| BenchmarkDetect/go.7zip9 | 114722505 |  | 24582881 | 688 |
+| BenchmarkDetect/go.gzip1 | 117403435 |  | 38551685 | 2705 |
+| BenchmarkDetect/go.gzip6 | 146822190 |  | 36451858 | 2586 |
+| BenchmarkDetect/go.gzip9 | 177670535 |  | 36843913 | 2667 |
+| BenchmarkDetect/go.libdeflate1 | 11426380 |  | 22914748 | 480 |
+| BenchmarkDetect/go.libdeflate10 | 103377308 |  | 52580881 | 1067 |
+| BenchmarkDetect/go.libdeflate11 | 134192417 |  | 45391255 | 1133 |
+| BenchmarkDetect/go.libdeflate12 | 153927244 |  | 42592977 | 1107 |
+| BenchmarkDetect/go.libdeflate6 | 12808344 |  | 24027336 | 494 |
+| BenchmarkDetect/go.libdeflate9 | 15909689 |  | 24017211 | 495 |
+| BenchmarkDetect/go.pigz6 | 147809905 |  | 34840236 | 2634 |
+| BenchmarkDetect/go.zlibng1 | 120227181 |  | 41575035 | 3661 |
+| BenchmarkDetect/go.zlibng6 | 146969310 |  | 40927061 | 3606 |
+| BenchmarkDetect/go.zlibng9 | 173224153 |  | 40018621 | 2693 |
+| BenchmarkDetect/go.zopfli | 202865300 |  | 36719358 | 2904 |
+| BenchmarkDetect/json.7zip1 | 8319555 |  | 20951148 | 494 |
+| BenchmarkDetect/json.7zip5 | 24114099 |  | 21036691 | 513 |
+| BenchmarkDetect/json.7zip7 | 67859623 |  | 20245473 | 609 |
+| BenchmarkDetect/json.7zip9 | 139871245 |  | 19952586 | 650 |
+| BenchmarkDetect/json.gzip1 | 41850781 |  | 28228927 | 2399 |
+| BenchmarkDetect/json.gzip6 | 54872087 |  | 25209625 | 2256 |
+| BenchmarkDetect/json.gzip9 | 85759423 |  | 25411468 | 2332 |
+| BenchmarkDetect/json.libdeflate1 | 5751663 |  | 19205918 | 386 |
+| BenchmarkDetect/json.libdeflate10 | 114252227 |  | 44976217 | 829 |
+| BenchmarkDetect/json.libdeflate11 | 201930783 |  | 53917820 | 833 |
+| BenchmarkDetect/json.libdeflate12 | 288522823 |  | 55327864 | 926 |
+| BenchmarkDetect/json.libdeflate6 | 7342866 |  | 20180774 | 404 |
+| BenchmarkDetect/json.libdeflate9 | 15826794 |  | 18000522 | 393 |
+| BenchmarkDetect/json.pigz6 | 53967478 |  | 25479660 | 2267 |
+| BenchmarkDetect/json.zlibng1 | 48104240 |  | 32720759 | 3357 |
+| BenchmarkDetect/json.zlibng6 | 59067575 |  | 29899917 | 3209 |
+| BenchmarkDetect/json.zlibng9 | 85988340 |  | 30209428 | 2351 |
+| BenchmarkDetect/json.zopfli | 134662229 |  | 25767374 | 2640 |
+| BenchmarkDetect/md.7zip1 | 17589571 |  | 25387735 | 551 |
+| BenchmarkDetect/md.7zip5 | 35979337 |  | 24938057 | 570 |
+| BenchmarkDetect/md.7zip7 | 84151519 |  | 26070132 | 696 |
+| BenchmarkDetect/md.7zip9 | 144999946 |  | 26035945 | 796 |
+| BenchmarkDetect/md.gzip1 | 117513454 |  | 38196218 | 2667 |
+| BenchmarkDetect/md.gzip6 | 148248589 |  | 37336808 | 2552 |
+| BenchmarkDetect/md.gzip9 | 183112743 |  | 37944142 | 2635 |
+| BenchmarkDetect/md.libdeflate1 | 13583700 |  | 24357067 | 438 |
+| BenchmarkDetect/md.libdeflate10 | 101782317 |  | 57148184 | 1105 |
+| BenchmarkDetect/md.libdeflate11 | 138383193 |  | 45567971 | 1107 |
+| BenchmarkDetect/md.libdeflate12 | 167454104 |  | 55908681 | 1117 |
+| BenchmarkDetect/md.libdeflate6 | 14963341 |  | 25722092 | 479 |
+| BenchmarkDetect/md.libdeflate9 | 16663246 |  | 23313326 | 469 |
+| BenchmarkDetect/md.pigz6 | 148049065 |  | 37284497 | 2596 |
+| BenchmarkDetect/md.zlibng1 | 120575231 |  | 43425608 | 3626 |
+| BenchmarkDetect/md.zlibng6 | 149904833 |  | 42325611 | 3561 |
+| BenchmarkDetect/md.zlibng9 | 182538201 |  | 38483372 | 2669 |
+| BenchmarkDetect/md.zopfli | 214030417 |  | 37415873 | 2894 |
+| BenchmarkDetect/storedheavy.gzip6 | 172407160 |  | 78472986 | 5615 |
+| BenchmarkAnalyze/go.7zip1 | 70117794 | 119.64 | 79851615 | 578 |
+| BenchmarkAnalyze/go.7zip5 | 410902653 | 20.42 | 79745240 | 582 |
+| BenchmarkAnalyze/go.7zip7 | 716982292 | 11.70 | 82254888 | 809 |
+| BenchmarkAnalyze/go.7zip9 | 902418000 | 9.30 | 73773820 | 966 |
+| BenchmarkAnalyze/go.gzip1 | 51279627 | 163.59 | 77712982 | 366 |
+| BenchmarkAnalyze/go.gzip6 | 139746484 | 60.03 | 113291056 | 350 |
+| BenchmarkAnalyze/go.gzip9 | 214438342 | 39.12 | 140297529 | 359 |
+| BenchmarkAnalyze/go.libdeflate1 | 60346996 | 139.01 | 83521341 | 642 |
+| BenchmarkAnalyze/go.libdeflate10 | 582412542 | 14.40 | 118521816 | 870 |
+| BenchmarkAnalyze/go.libdeflate11 | 877413917 | 9.56 | 116069064 | 913 |
+| BenchmarkAnalyze/go.libdeflate12 | 1172310708 | 7.16 | 110577696 | 879 |
+| BenchmarkAnalyze/go.libdeflate6 | 93551076 | 89.67 | 77409280 | 629 |
+| BenchmarkAnalyze/go.libdeflate9 | 174130111 | 48.17 | 77954390 | 594 |
+| BenchmarkAnalyze/go.pigz6 | 182949736 | 45.85 | 71680113 | 554 |
+| BenchmarkAnalyze/go.zlibng1 | 51601200 | 162.57 | 73217234 | 392 |
+| BenchmarkAnalyze/go.zlibng6 | 109633296 | 76.52 | 132526529 | 369 |
+| BenchmarkAnalyze/go.zlibng9 | 169210903 | 49.57 | 125685181 | 346 |
+| BenchmarkAnalyze/go.zopfli | 257428510 | 32.59 | 74014454 | 618 |
+| BenchmarkAnalyze/json.7zip1 | 48413946 | 173.27 | 70956088 | 579 |
+| BenchmarkAnalyze/json.7zip5 | 488196861 | 17.18 | 72679656 | 611 |
+| BenchmarkAnalyze/json.7zip7 | 809745500 | 10.36 | 64042468 | 960 |
+| BenchmarkAnalyze/json.7zip9 | 1154445292 | 7.27 | 68634336 | 1141 |
+| BenchmarkAnalyze/json.gzip1 | 35087145 | 239.08 | 69225102 | 335 |
+| BenchmarkAnalyze/json.gzip6 | 91114701 | 92.07 | 96919781 | 335 |
+| BenchmarkAnalyze/json.gzip9 | 200804917 | 41.77 | 153426360 | 344 |
+| BenchmarkAnalyze/json.libdeflate1 | 47021955 | 178.40 | 65821064 | 619 |
+| BenchmarkAnalyze/json.libdeflate10 | 648096979 | 12.94 | 110665624 | 827 |
+| BenchmarkAnalyze/json.libdeflate11 | 1074301583 | 7.81 | 111091792 | 914 |
+| BenchmarkAnalyze/json.libdeflate12 | 1532905958 | 5.47 | 110927992 | 910 |
+| BenchmarkAnalyze/json.libdeflate6 | 63805141 | 131.47 | 64276546 | 674 |
+| BenchmarkAnalyze/json.libdeflate9 | 141061864 | 59.47 | 64492919 | 639 |
+| BenchmarkAnalyze/json.pigz6 | 130353401 | 64.35 | 72230286 | 529 |
+| BenchmarkAnalyze/json.zlibng1 | 34315395 | 244.46 | 63734000 | 359 |
+| BenchmarkAnalyze/json.zlibng6 | 77648438 | 108.03 | 116530563 | 349 |
+| BenchmarkAnalyze/json.zlibng9 | 121665329 | 68.95 | 94906284 | 314 |
+| BenchmarkAnalyze/json.zopfli | 284775906 | 29.46 | 65256610 | 660 |
+| BenchmarkAnalyze/md.7zip1 | 109163871 | 76.84 | 90082795 | 591 |
+| BenchmarkAnalyze/md.7zip5 | 508826375 | 16.49 | 94654112 | 601 |
+| BenchmarkAnalyze/md.7zip7 | 792007229 | 10.59 | 86475044 | 732 |
+| BenchmarkAnalyze/md.7zip9 | 895633896 | 9.37 | 88569624 | 878 |
+| BenchmarkAnalyze/md.gzip1 | 82190369 | 102.06 | 88675483 | 521 |
+| BenchmarkAnalyze/md.gzip6 | 202014042 | 41.52 | 96457867 | 502 |
+| BenchmarkAnalyze/md.gzip9 | 273907677 | 30.63 | 90416356 | 484 |
+| BenchmarkAnalyze/md.libdeflate1 | 85415689 | 98.21 | 84286060 | 625 |
+| BenchmarkAnalyze/md.libdeflate10 | 673603708 | 12.45 | 121724984 | 890 |
+| BenchmarkAnalyze/md.libdeflate11 | 928406208 | 9.04 | 123873064 | 932 |
+| BenchmarkAnalyze/md.libdeflate12 | 1063987208 | 7.88 | 119237328 | 1002 |
+| BenchmarkAnalyze/md.libdeflate6 | 145005226 | 57.85 | 83784405 | 659 |
+| BenchmarkAnalyze/md.libdeflate9 | 234514042 | 35.77 | 78855112 | 616 |
+| BenchmarkAnalyze/md.pigz6 | 241591725 | 34.72 | 89478992 | 634 |
+| BenchmarkAnalyze/md.zlibng1 | 85051103 | 98.63 | 88676290 | 553 |
+| BenchmarkAnalyze/md.zlibng6 | 149496214 | 56.11 | 84339043 | 524 |
+| BenchmarkAnalyze/md.zlibng9 | 211165958 | 39.73 | 89111392 | 507 |
+| BenchmarkAnalyze/md.zopfli | 314092021 | 26.71 | 87577274 | 597 |
+| BenchmarkAnalyze/storedheavy.gzip6 | 200214576 | 141.77 | 183090616 | 2490 |
+| BenchmarkRebuild/go.7zip1 | 58207817 | 144.11 | 14123368 | 187 |
+| BenchmarkRebuild/go.7zip5 | 403414069 | 20.79 | 14122906 | 187 |
+| BenchmarkRebuild/go.7zip7 | 717199042 | 11.70 | 16404264 | 299 |
+| BenchmarkRebuild/go.7zip9 | 901295104 | 9.31 | 16415376 | 359 |
+| BenchmarkRebuild/go.gzip1 | 35446326 | 236.66 | 14041973 | 100 |
+| BenchmarkRebuild/go.gzip6 | 111689662 | 75.11 | 14034777 | 92 |
+| BenchmarkRebuild/go.gzip9 | 188768507 | 44.44 | 14034908 | 92 |
+| BenchmarkRebuild/go.libdeflate1 | 39811089 | 210.71 | 14033306 | 175 |
+| BenchmarkRebuild/go.libdeflate10 | 571370938 | 14.68 | 51838772 | 333 |
+| BenchmarkRebuild/go.libdeflate11 | 870098562 | 9.64 | 59607196 | 357 |
+| BenchmarkRebuild/go.libdeflate12 | 1165099750 | 7.20 | 49396368 | 338 |
+| BenchmarkRebuild/go.libdeflate6 | 80555920 | 104.13 | 14627921 | 179 |
+| BenchmarkRebuild/go.libdeflate9 | 162942589 | 51.48 | 14677658 | 168 |
+| BenchmarkRebuild/go.pigz6 | 112966963 | 74.26 | 14041659 | 135 |
+| BenchmarkRebuild/go.zlibng1 | 35984091 | 233.12 | 14037067 | 106 |
+| BenchmarkRebuild/go.zlibng6 | 81747390 | 102.62 | 14058907 | 96 |
+| BenchmarkRebuild/go.zlibng9 | 138646172 | 60.50 | 14058925 | 89 |
+| BenchmarkRebuild/go.zopfli | 255440750 | 32.84 | 15508840 | 149 |
+| BenchmarkRebuild/json.7zip1 | 41889793 | 200.25 | 14319889 | 196 |
+| BenchmarkRebuild/json.7zip5 | 483331917 | 17.36 | 15744426 | 222 |
+| BenchmarkRebuild/json.7zip7 | 811111188 | 10.34 | 14556044 | 329 |
+| BenchmarkRebuild/json.7zip9 | 1181682791 | 7.10 | 13358624 | 383 |
+| BenchmarkRebuild/json.gzip1 | 25046190 | 334.93 | 14042736 | 90 |
+| BenchmarkRebuild/json.gzip6 | 64122375 | 130.82 | 14033562 | 84 |
+| BenchmarkRebuild/json.gzip9 | 176595660 | 47.50 | 14033694 | 84 |
+| BenchmarkRebuild/json.libdeflate1 | 31952390 | 262.53 | 14123781 | 179 |
+| BenchmarkRebuild/json.libdeflate10 | 645190958 | 13.00 | 56368316 | 338 |
+| BenchmarkRebuild/json.libdeflate11 | 1072761625 | 7.82 | 46006592 | 347 |
+| BenchmarkRebuild/json.libdeflate12 | 1543405084 | 5.44 | 55272064 | 357 |
+| BenchmarkRebuild/json.libdeflate6 | 55864692 | 150.16 | 15989415 | 206 |
+| BenchmarkRebuild/json.libdeflate9 | 133339062 | 62.91 | 15503731 | 191 |
+| BenchmarkRebuild/json.pigz6 | 63891620 | 131.29 | 14061024 | 119 |
+| BenchmarkRebuild/json.zlibng1 | 24350230 | 344.50 | 14041765 | 94 |
+| BenchmarkRebuild/json.zlibng6 | 53425076 | 157.02 | 14048896 | 87 |
+| BenchmarkRebuild/json.zlibng9 | 93673219 | 89.55 | 14033178 | 82 |
+| BenchmarkRebuild/json.zopfli | 270650136 | 30.99 | 13921994 | 158 |
+| BenchmarkRebuild/md.7zip1 | 90806074 | 92.38 | 14254732 | 193 |
+| BenchmarkRebuild/md.7zip5 | 490440667 | 17.10 | 14123130 | 189 |
+| BenchmarkRebuild/md.7zip7 | 778908250 | 10.77 | 14280112 | 254 |
+| BenchmarkRebuild/md.7zip9 | 879818188 | 9.53 | 14286560 | 294 |
+| BenchmarkRebuild/md.gzip1 | 56972506 | 147.24 | 14042048 | 138 |
+| BenchmarkRebuild/md.gzip6 | 171022556 | 49.05 | 14040216 | 128 |
+| BenchmarkRebuild/md.gzip9 | 244752392 | 34.27 | 14040057 | 127 |
+| BenchmarkRebuild/md.libdeflate1 | 57094525 | 146.92 | 14123888 | 180 |
+| BenchmarkRebuild/md.libdeflate10 | 649636625 | 12.91 | 48677516 | 341 |
+| BenchmarkRebuild/md.libdeflate11 | 901098270 | 9.31 | 50932556 | 360 |
+| BenchmarkRebuild/md.libdeflate12 | 1046888167 | 8.01 | 42264704 | 358 |
+| BenchmarkRebuild/md.libdeflate6 | 122033810 | 68.74 | 14813520 | 181 |
+| BenchmarkRebuild/md.libdeflate9 | 209048733 | 40.13 | 14956904 | 171 |
+| BenchmarkRebuild/md.pigz6 | 177571202 | 47.24 | 14045976 | 164 |
+| BenchmarkRebuild/md.zlibng1 | 59583765 | 140.79 | 14043663 | 148 |
+| BenchmarkRebuild/md.zlibng6 | 118501319 | 70.79 | 14077826 | 134 |
+| BenchmarkRebuild/md.zlibng9 | 185298076 | 45.27 | 14039370 | 123 |
+| BenchmarkRebuild/md.zopfli | 312788614 | 26.82 | 15509004 | 151 |
+| BenchmarkRebuild/storedheavy.gzip6 | 174204340 | 162.94 | 34073420 | 370 |
 <!-- BENCHMARKS:END -->
 
 <!-- SCALING:START (generated by `cd benchmarks && go run . scaling`; do not edit by hand) -->
