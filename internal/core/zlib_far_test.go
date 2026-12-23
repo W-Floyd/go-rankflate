@@ -6,7 +6,40 @@ import (
 	"testing"
 )
 
-// TestFarWalk holds searches by the far chains to the plain walk's.
+// naiveBest is zlib's longest_match a byte at a time.
+func naiveBest(f *Finder, i, k, nice, from int) (length, dist int) {
+	max := min(MaxMatch, len(f.Buf)-i)
+	if max < f.hashLen || from >= max {
+		return 0, 0
+	}
+	length = from
+	if length < 2 {
+		length = 2
+	}
+	for c := int(f.Head[f.Hash(i)]); c >= 0 && i-c <= f.maxDist && !(f.SkipZero && c == 0) && k > 0; k-- {
+		l := 0
+		for l < max && f.Buf[c+l] == f.Buf[i+l] {
+			l++
+		}
+		if l > length {
+			length, dist = l, i-c
+			if l >= min(nice, max) {
+				break
+			}
+		}
+		// Only the nearest entry may be maxDist back.
+		if c = f.Next(c); i-c >= f.maxDist {
+			break
+		}
+	}
+	if dist == 0 {
+		return 0, 0
+	}
+	return length, dist
+}
+
+// TestFarWalk holds searches by the far chains to the plain walk's, and
+// that to naiveBest, the far chains expiring now and then.
 func TestFarWalk(t *testing.T) {
 	const size = 120 << 10
 	r := rand.New(rand.NewPCG(1, 2))
@@ -46,7 +79,7 @@ func TestFarWalk(t *testing.T) {
 			return append(b, b[from:from+3+r.IntN(47)]...)
 		}),
 	}
-	far := 0
+	far, kept, dropped, undone := 0, 0, 0, 0
 	for name, buf := range data {
 		for trial := range 24 {
 			ng := trial%4 == 3
@@ -58,31 +91,56 @@ func TestFarWalk(t *testing.T) {
 			k := []int{17, 64, 128, 1024, 4096}[r.IntN(5)]
 			made := r.IntN(size)
 			both := func(fn func(f *Finder)) { fn(a); fn(b) }
-			for i := 0; i < size-1; {
+			// step searches at i, then inserts up to the position it returns.
+			step := func(i, end int) int {
 				if b.far == nil && i >= made {
 					b.makeFar(i)
 				}
-				if r.IntN(40) == 0 { // a dry run, kept or not
-					to := min(size, i+r.IntN(3000))
-					keep := r.IntN(2) == 0
-					both(func(f *Finder) { f.mark(i); f.insertRun(i, to); f.done(keep) })
-					if keep {
-						i = to
-						continue
-					}
+				if b.far != nil && !b.farProbing && r.IntN(100) == 0 {
+					b.farUntil = i
 				}
+				had, probing := b.far != nil, b.farProbing
 				nice := []int{MaxMatch, 32, 3 + r.IntN(256)}[r.IntN(3)]
 				from := []int{0, 0, r.IntN(40), r.IntN(MaxMatch)}[r.IntN(4)]
 				l, d, ex := a.best(i, k, nice, from)
 				l2, d2, ex2 := b.best(i, k, nice, from)
+				if r.IntN(16) == 0 { // slow
+					if l3, d3 := naiveBest(a, i, k, nice, from); l != l3 || d != d3 {
+						t.Fatalf("%s trial %d at %d, k %d nice %d from %d maxDist %d ng %v: plain %d,%d, naive %d,%d", name, trial, i, k, nice, from, maxDist, ng, l, d, l3, d3)
+					}
+				}
 				// Whether the chain was exhausted matters where it held
 				// nothing at all.
 				if l != l2 || d != d2 || l == 0 && from == 0 && ex != ex2 {
 					t.Fatalf("%s trial %d at %d, k %d nice %d from %d maxDist %d ng %v: far %d,%d,%v, plain %d,%d,%v", name, trial, i, k, nice, from, maxDist, ng, l2, d2, ex2, l, d, ex)
 				}
-				step := 1 + r.IntN(60)
-				both(func(f *Finder) { f.insertRun(i, min(size, i+step)) })
-				i += step
+				if had && b.far == nil {
+					dropped++
+				} else if probing && !b.farProbing {
+					kept++
+				}
+				to := min(end, i+1+r.IntN(60))
+				both(func(f *Finder) { f.insertRun(i, to) })
+				return to
+			}
+			for i := 0; i < size-1; {
+				if r.IntN(40) == 0 { // a dry run, kept or not
+					both((*Finder).mark)
+					to, end := i, min(size-1, i+r.IntN(3000))
+					for to < end {
+						to = step(to, end)
+					}
+					keep := r.IntN(2) == 0
+					if !keep && b.far != nil && b.farFresh {
+						undone++
+					}
+					both(func(f *Finder) { f.done(keep) })
+					if keep {
+						i = to
+						continue
+					}
+				}
+				i = step(i, size)
 			}
 			if b.far != nil {
 				far++
@@ -90,7 +148,7 @@ func TestFarWalk(t *testing.T) {
 			both((*Finder).release)
 		}
 	}
-	if far == 0 {
-		t.Fatal("no search used the far chains")
+	if far == 0 || kept == 0 || dropped == 0 || undone == 0 {
+		t.Fatalf("far chains used in %d trials, kept %d times, dropped %d, undone %d", far, kept, dropped, undone)
 	}
 }

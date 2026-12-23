@@ -513,7 +513,7 @@ type exactState struct {
 // If all are, the predictor is left past them; otherwise as it was.
 func (m *ModelState) exactPrefix(toks []gzip.Token) int {
 	s, f := &m.saved, m.Finder
-	f.mark(m.Pos)
+	f.mark()
 	s.pos, s.hashed, s.cachePos, s.cacheLen, s.cacheDist = m.Pos, m.hashed, m.cachePos, m.cacheLen, m.cacheDist
 	s.prevMatch, s.cacheExhausted = m.PrevMatch, m.cacheExhausted
 	k := 0

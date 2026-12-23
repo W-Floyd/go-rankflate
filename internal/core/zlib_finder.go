@@ -46,7 +46,11 @@ type Finder struct {
 	farWorth int
 	farWork  int
 	farSince int  // where counting farWork began
-	farDue   bool // wanted, but not during a dry run
+	farFresh bool // made during the dry run, which cannot undo them
+	// From farUntil on, far is unused while farProbing, and dropped unless
+	// it proves worth keeping.
+	farUntil   int
+	farProbing bool
 }
 
 // lo is the farthest candidate at i, exclusive.
@@ -71,7 +75,8 @@ func NewFinder(buf []byte, maxDist int, ng bool) *Finder {
 		f = &Finder{Head: make([]int32, 1<<bits), prev: make([]uint16, WindowSize)}
 	}
 	f.Buf, f.maxDist, f.ng, f.hashLen, f.early, f.SkipZero = buf, maxDist, ng, 3, false, false
-	f.farWorth, f.farWork, f.farSince, f.farDue = 0, 0, 0, false
+	f.farWorth, f.farWork, f.farSince, f.farFresh = 0, 0, 0, false
+	f.farUntil, f.farProbing = 0, false
 	f.noting = false
 	if ng {
 		f.hashLen = 4
@@ -148,12 +153,9 @@ type finderUndo struct {
 	seq  uint16 // farChains'
 }
 
-// mark starts logging the tables' writes, the positions below i inserted;
-// done stops, undoing them unless keep.
-func (f *Finder) mark(i int) {
-	if f.farDue {
-		f.makeFar(i)
-	}
+// mark starts logging the tables' writes; done stops, undoing them unless keep.
+func (f *Finder) mark() {
+	f.farFresh = false
 	f.logging, f.noting, f.undo = true, true, f.undo[:0]
 	if f.far != nil {
 		f.far.undo = f.far.undo[:0]
@@ -164,6 +166,9 @@ func (f *Finder) done(keep bool) {
 	f.logging, f.noting = false, f.far != nil
 	if keep {
 		return
+	}
+	if f.far != nil && f.farFresh {
+		f.dropFar()
 	}
 	for k := len(f.undo) - 1; k >= 0; k-- {
 		u := f.undo[k]
@@ -273,6 +278,9 @@ func (f *Finder) best(i, k, nice, from int) (length, dist int, exhausted bool) {
 	}
 	bestLen, dist, c, _, st := walkBest(buf, f.prev, i, c, lo, first, bestLen, max, nice)
 	if st == walkK && k > first {
+		if f.far != nil && i >= f.farUntil {
+			f.expireFar(i)
+		}
 		if l, d, ok := f.walkFar(i, c, lo, k-first, bestLen, dist, max, nice); ok {
 			return f.result(l, d, false)
 		}
@@ -280,7 +288,7 @@ func (f *Finder) best(i, k, nice, from int) (length, dist int, exhausted bool) {
 		if bestLen, dist, c, left, st = walkBest(buf, f.prev, i, c, lo, k-first, bestLen, max, nice); dist == 0 {
 			dist = had
 		}
-		if f.far == nil {
+		if f.far == nil || f.farProbing {
 			f.longWalk(i, k-first-left)
 		}
 	}
@@ -309,18 +317,26 @@ const (
 func walkBest(buf []byte, prev []uint16, i, c, lo, k, bestLen, max, nice int) (length, distance, next, left, how int) {
 	dist := 0
 	ring := (*[WindowSize]uint16)(prev)
-	// The 2 bytes ending at bestLen first, which reject most entries, then
-	// the first 3 in one load: entries sit below i, so c+4 <= i+3 <= len.
-	first := uint32(buf[i]) | uint32(buf[i+1])<<8 | uint32(buf[i+2])<<16
-	tail := binary.LittleEndian.Uint16(buf[i+bestLen-1:])
+	// A longer match shares the 4 bytes ending just past bestLen, or the
+	// first 3 if there are no 4: one load and branch reject most entries.
+	// Entries sit below i, so c+4 <= i+3 <= len.
+	var tail uint32
+	off, mask := 0, uint32(0xffffff)
+	if bestLen > 2 {
+		off, mask = bestLen-3, 0xffffffff
+		tail = binary.LittleEndian.Uint32(buf[i+off:])
+	} else {
+		tail = uint32(buf[i]) | uint32(buf[i+1])<<8 | uint32(buf[i+2])<<16
+	}
 	for {
-		if binary.LittleEndian.Uint16(buf[c+bestLen-1:]) == tail && binary.LittleEndian.Uint32(buf[c:])&0xffffff == first {
-			if l := 3 + MatchLen(buf, c+3, i+3, max-3); l > bestLen {
+		if binary.LittleEndian.Uint32(buf[c+off:])&mask == tail {
+			if l := MatchLen(buf, c, i, max); l > bestLen {
 				bestLen, dist = l, i-c
 				if l >= nice {
 					return bestLen, dist, c, k, walkNice
 				}
-				tail = binary.LittleEndian.Uint16(buf[i+bestLen-1:])
+				off, mask = l-3, 0xffffffff
+				tail = binary.LittleEndian.Uint32(buf[i+off:])
 			}
 		}
 		d := int(ring[c&Wmask])

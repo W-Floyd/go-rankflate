@@ -40,11 +40,15 @@ const (
 	farAfter = 16
 	// farMinK is the least search depth the chains are made for, when walks
 	// past farAfter visit farWorth entries a byte over farSpan bytes, or
-	// farWorthK/K if more: they save less of a shallower walk.
+	// farWorthK/K if more: they save less of a shallower walk. A lower
+	// farWorthK is faster at K=128 on an M4, but slower on Broadwell.
 	farMinK   = 64
 	farWorth  = 6
 	farWorthK = 3072
 	farSpan   = 8 << 10
+	// farLife is how many bytes they serve before they must prove worth it
+	// again: linking them costs every position, and long walks come in bursts.
+	farLife = 256 << 10
 	// farTries is how many chains are compared by length, and farCheck how
 	// often a walk that finds nothing looks whether k allows more.
 	farTries = 16
@@ -62,6 +66,7 @@ func newFarChains(hashes int) *farChains {
 		x.count = make([]uint32, hashes)
 	}
 	clear(x.count)
+	x.undo = x.undo[:0]
 	for i := range x.head {
 		x.head[i] = farHead{pos: noPos}
 	}
@@ -107,7 +112,8 @@ func (x *farChains) unlink() {
 }
 
 // longWalk counts n entries a search at i walked past the first farAfter,
-// and makes the far chains once such walks cost more than they would.
+// and makes the far chains, or keeps those expired, once such walks cost
+// more than they would.
 func (f *Finder) longWalk(i, n int) {
 	if i-f.farSince > farSpan {
 		f.farSince, f.farWork = i, 0
@@ -115,17 +121,36 @@ func (f *Finder) longWalk(i, n int) {
 	if f.farWork += n; f.farWork < f.farWorth*farSpan {
 		return
 	}
-	if f.logging {
-		f.farDue = true
+	if f.far != nil {
+		f.farProbing, f.farUntil = false, i+farLife
 		return
 	}
 	f.makeFar(i)
 }
 
+// expireFar has searches from i on walk plainly, to count what the far
+// chains would save, and drops those no longer worth it.
+func (f *Finder) expireFar(i int) {
+	if f.farProbing && i-f.farSince <= farSpan {
+		return
+	}
+	if f.farProbing {
+		f.dropFar()
+	} else {
+		f.farProbing = true
+	}
+	f.farSince, f.farWork = i, 0
+}
+
+func (f *Finder) dropFar() {
+	farPool.Put(f.far)
+	f.far, f.noting, f.farProbing = nil, f.logging, false
+}
+
 // makeFar makes the far chains of the window before i, every position of
 // it inserted.
 func (f *Finder) makeFar(i int) {
-	f.farDue, f.noting = false, true
+	f.noting, f.farFresh, f.farUntil = true, f.logging, i+farLife
 	f.far = newFarChains(len(f.Head))
 	for j := max(0, i-WindowSize); j < i && j+f.hashLen <= len(f.Buf); j++ {
 		f.far.link(f.Buf, j, f.Hash(j), false)
@@ -134,10 +159,10 @@ func (f *Finder) makeFar(i int) {
 
 // walkFar goes on from chain entry c as walkBest would for k entries more,
 // a match of bestLen bytes at dist (0 if not found by this search) in hand;
-// ok is false if the far chains are no shorter.
+// ok is false if the far chains are no shorter, or not in use.
 func (f *Finder) walkFar(i, c, lo, k, bestLen, dist, max, nice int) (length, distance int, ok bool) {
 	x, buf := f.far, f.Buf
-	if x == nil || bestLen+1 < farBytes || c+1 >= i {
+	if x == nil || f.farProbing || bestLen+1 < farBytes || c+1 >= i {
 		return 0, 0, false
 	}
 	if lo < 0 {
