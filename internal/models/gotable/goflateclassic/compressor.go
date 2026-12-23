@@ -4,6 +4,11 @@
 
 package goflateclassic
 
+import (
+	"encoding/binary"
+	"math/bits"
+)
+
 // compressor is compress/flate's (go1.26), less what its levels 2-9 do not
 // use; its writeBlock hands each block's tokens to emit instead of writing.
 type compressor struct {
@@ -53,4 +58,19 @@ func (d *compressor) writeBlock(tokens []token, index int) error {
 		d.emit(tokens)
 	}
 	return nil
+}
+
+// matchLen is compress/flate's, 8 bytes at a time: how many of a's and b's
+// first max bytes match.
+func matchLen(a, b []byte, max int) int {
+	a, b = a[:max], b[:max]
+	n := 0
+	for ; max-n >= 8; n += 8 {
+		if x := binary.LittleEndian.Uint64(a[n:]) ^ binary.LittleEndian.Uint64(b[n:]); x != 0 {
+			return n + bits.TrailingZeros64(x)>>3
+		}
+	}
+	for ; n < max && a[n] == b[n]; n++ {
+	}
+	return n
 }

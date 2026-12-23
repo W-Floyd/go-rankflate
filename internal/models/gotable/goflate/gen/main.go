@@ -82,7 +82,7 @@ var recipes = map[string]recipe{
 		// Levels 2-9 (deflate).
 		decls: []source{
 			{"deflate.go", "classic.go", []string{"compressionLevel", "levels",
-				"compressor.fillDeflate", "compressor.findMatch", "hash4", "bulkHash4", "matchLen",
+				"compressor.fillDeflate", "compressor.findMatch", "hash4", "bulkHash4",
 				"compressor.initDeflate", "compressor.deflate"}},
 		},
 	},

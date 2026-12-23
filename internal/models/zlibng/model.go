@@ -55,7 +55,7 @@ func (ZlibNGSlowModel) Rival(p core.Params, maxK int) (core.Params, bool) {
 func bestSlow(f *core.Finder, i, k, nice, from int) (int, int) {
 	buf := f.Buf
 	maxL := f.MaxLen(i)
-	if maxL < core.MinMatch {
+	if maxL < core.MinMatch || from >= maxL {
 		return 0, 0
 	}
 	nice = min(nice, maxL)
@@ -89,7 +89,9 @@ func bestSlow(f *core.Finder, i, k, nice, from int) (int, int) {
 	}
 	for c < i {
 		m := c - off
-		if l := core.MatchLen(buf, m, i, maxL); l > best {
+		if buf[m+best] != buf[i+best] || buf[m+best-1] != buf[i+best-1] {
+			// no longer than best
+		} else if l := core.MatchLen(buf, m, i, maxL); l > best {
 			best, dist = l, i-m
 			if best >= nice {
 				return best, dist

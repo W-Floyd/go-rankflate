@@ -8,7 +8,7 @@ import "github.com/W-Floyd/go-rankflate/internal/core"
 // length 32.
 type ldFast struct {
 	buf      []byte
-	tab      []int32 // bucket h's entries at 2h and 2h+1, newest first
+	tab      *[2 << ldHashOrder]int32 // bucket h's entries at 2h and 2h+1, newest first
 	tb       *ldTables
 	nextHash uint32
 	// base is libdeflate's in_base, which slides by 32 KiB; clob is the
@@ -61,7 +61,7 @@ func ldHash(v uint32) uint32 { return v * 0x1E35A7BD >> (32 - ldHashOrder) }
 // bucket 0, whatever its hash.
 func newLDFast(buf []byte, start int) *ldFast {
 	tb := getLDTables(2<<ldHashOrder, len(buf))
-	t := &ldFast{buf: buf, tab: tb.v, tb: tb, clob: ldEmpty}
+	t := &ldFast{buf: buf, tab: (*[2 << ldHashOrder]int32)(tb.v), tb: tb, clob: ldEmpty}
 	if start == 0 {
 		return t
 	}
@@ -148,17 +148,16 @@ func (t *ldFast) skip(s, count, end int) {
 	if s-t.base+count-1 >= core.WindowSize {
 		t.clob, t.base = t.base, t.base+core.WindowSize
 	}
-	buf := t.buf
+	buf, tab, bias, logging := t.buf, t.tab, t.tb.bias, t.logging
 	h := t.nextHash
 	for j := s; j < s+count; j++ {
-		if j != s {
-			h = ldHash(core.Le32(buf, j))
+		k := h * 2 % uint32(len(tab))
+		n0 := tab[k]
+		if logging {
+			t.undo = append(t.undo, ldUndo{h, [2]int32{n0, tab[k|1]}})
 		}
-		b := t.tab[2*h : 2*h+2 : 2*h+2]
-		if t.logging {
-			t.undo = append(t.undo, ldUndo{h, [2]int32{b[0], b[1]}})
-		}
-		b[1], b[0] = b[0], int32(j+t.tb.bias)
+		tab[k|1], tab[k] = n0, int32(j+bias)
+		h = ldHash(core.Le32(buf, j+1))
 	}
-	t.nextHash = ldHash(core.Le32(buf, s+count))
+	t.nextHash = h
 }

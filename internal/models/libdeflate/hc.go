@@ -14,10 +14,13 @@ type ldHC struct {
 	buf          []byte
 	lazy         int // 0 greedy, 1 lazy, 2 lazy2
 	depth, nice0 int
-	h3, h4, next []int32 // positions in buf plus tb.bias
 	tb           *ldTables
-	saved        *[]int32 // the tables a dry run started from
-	savedState   ldHCState
+	// Positions in buf plus tb.bias.
+	h3         *[1 << ldHash3Order]int32
+	h4         *[1 << ldHash4Order]int32
+	next       *[core.WindowSize]int32
+	saved      *[]int32 // the tables a dry run started from
+	savedState ldHCState
 	ldHCState
 }
 
@@ -57,15 +60,16 @@ func newLDHC(level int, buf []byte, start int) *ldHC {
 	tb := getLDTables(ldHCTables, len(buf))
 	v := tb.v
 	t := &ldHC{buf: buf, lazy: cfg[0], depth: cfg[1], nice0: cfg[2], tb: tb,
-		h3: v[:1<<ldHash3Order], h4: v[1<<ldHash3Order : 1<<ldHash3Order+1<<ldHash4Order], next: v[1<<ldHash3Order+1<<ldHash4Order:]}
+
+		h3:   (*[1 << ldHash3Order]int32)(v),
+		h4:   (*[1 << ldHash4Order]int32)(v[1<<ldHash3Order:]),
+		next: (*[core.WindowSize]int32)(v[1<<ldHash3Order+1<<ldHash4Order:])}
 	t.nh, t.pend.pos, t.look.pos = start, -1, -1
 	from := max(0, start-core.WindowSize)
 	if from == 0 {
 		t.nh = -1
 	}
-	for j := from; j < min(start, len(buf)-3); j++ {
-		t.insert(j)
-	}
+	t.insert(from, min(start, len(buf)-3))
 	t.nh, t.at = start, start
 	if start == 0 {
 		t.nh = -1
@@ -78,17 +82,33 @@ func (t *ldHC) hashes() (uint32, uint32) {
 	if t.nh < 0 || t.nh+4 > len(t.buf) {
 		return 0, 0
 	}
-	v := core.Le32(t.buf, t.nh)
+	return ldHashes(core.Le32(t.buf, t.nh))
+}
+
+func ldHashes(v uint32) (uint32, uint32) {
 	return (v & 0xffffff) * 0x1E35A7BD >> (32 - ldHash3Order), v * 0x1E35A7BD >> (32 - ldHash4Order)
 }
 
-// insert adds position j with the pending hashes, as skip_bytes does one.
-func (t *ldHC) insert(j int) {
+// insert adds positions s to end-1, end+3 in buf, as skip_bytes does: the
+// first with the pending hashes.
+func (t *ldHC) insert(s, end int) {
+	if s >= end {
+		return
+	}
 	h3, h4 := t.hashes()
-	t.h3[h3] = int32(j + t.tb.bias)
-	t.next[j&core.Wmask] = t.h4[h4]
-	t.h4[h4] = int32(j + t.tb.bias)
-	t.nh = j + 1
+	buf, bias := t.buf, t.tb.bias
+	t3, t4, next := t.h3, t.h4, t.next
+	for j := s; ; {
+		p := int32(j + bias)
+		t3[h3] = p
+		next[j&core.Wmask] = t4[h4]
+		t4[h4] = p
+		if j++; j >= end {
+			break
+		}
+		h3, h4 = ldHashes(core.Le32(buf, j))
+	}
+	t.nh = end
 }
 
 // longest is hc_matchfinder_longest_match at i: the longest match longer
@@ -161,9 +181,7 @@ func (t *ldHC) skip(s, count int) {
 	if count <= 0 || count+5 > len(t.buf)-s {
 		return
 	}
-	for j := s; j < s+count; j++ {
-		t.insert(j)
-	}
+	t.insert(s, s+count)
 }
 
 // ldMinLens maps the number of literals in use to min_len

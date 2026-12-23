@@ -138,7 +138,10 @@ type near struct {
 	saved   npCosts
 	costEnd []uint32
 	items   []uint32 // length<<16 | distance, or the literal
-	from    int      // the position items start at
+	// The pass before's items and codes, for when it was the better.
+	prevItems []uint32
+	prevLens  ldLens
+	from      int // the position items start at
 }
 
 func newNear(level int, buf []byte, start int) *near {
@@ -476,6 +479,7 @@ func (r *near) optimize(from int, b *npBlock) {
 	}
 	best, cost := uint32(math.MaxUint32), uint32(0)
 	for pass := r.passes; ; {
+		r.items, r.prevItems, r.prevLens = r.prevItems, r.items, r.lens
 		r.path(from, end)
 		cost = r.trueCost()
 		if cost+r.minImprovement > best && best != math.MaxUint32 {
@@ -500,8 +504,7 @@ func (r *near) optimize(from int, b *npBlock) {
 		r.costs.fromLens(&ldFixedLens)
 		r.path(from, end)
 	case cost >= best+r.minBitsNonfinal:
-		r.costs = r.saved
-		r.path(from, end)
+		r.items, r.prevItems, r.lens = r.prevItems, r.items, r.prevLens
 		r.costs.fromLens(&r.lens)
 	}
 }
